@@ -1,0 +1,8 @@
+# 노트북(SIM) / 파이 공통.  파이 전용 라이브러리는 README의 설치 명령 참고
+flask
+requests
+pytest
+numpy
+opencv-python-headless
+pytesseract
+pillow

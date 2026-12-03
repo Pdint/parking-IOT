@@ -1,0 +1,534 @@
+"""센서·서보·LED·LCD·부저·카메라 제어.
+
+make_main_hardware() / make_entry_hardware()가 config.SIM에 따라
+가짜(Sim*) 또는 실제(Real*) 구현을 돌려준다. 두 구현의 메서드 이름은 같다.
+실제 모드 라이브러리(gpiozero, RPLCD, picamera2)는 Real* 클래스 안에서만
+import하므로 노트북(SIM)에서는 설치할 필요가 없다.
+
+파이 #1 (센서·LED·차단봉):  read_spot(칸) set_led(칸, 색) beep(횟수)
+                    read_entry() entry_open() entry_close()  = 입구 센서·차단봉
+                    read_gate()  gate_open()  gate_close()   = 출구 센서·차단봉
+                    capture() = 출구 카메라, close()
+파이 #2 (GrovePi, 입구 카메라·LCD):  lcd1(줄1, 줄2) lcd2(줄1, 줄2) capture()=입구 카메라 close()
+"""
+import os
+import threading
+
+import config
+from plate_ocr import PlateText
+
+
+# ══ 차단기 타이밍 (SIM/실제 공통, 순수 로직) ═══════════════════
+class Gate:
+    """차단봉을 열고, 차가 센서를 벗어난 뒤 delay초가 지나면 닫는다.
+
+    update(now, car_present)를 주기적으로 불러 준다.
+    열었는데 차가 끝내 센서에 나타나지 않으면 timeout초 뒤 닫는다.
+    """
+
+    def __init__(self, open_fn, close_fn, delay=None, timeout=None):
+        self._open_fn, self._close_fn = open_fn, close_fn
+        self.delay = config.GATE_CLOSE_DELAY if delay is None else delay
+        self.timeout = config.GATE_TIMEOUT if timeout is None else timeout
+        self.is_open = False
+        self._opened_at = self._clear_since = None
+        self._seen_car = False
+
+    def open(self, now, car_present=False):
+        """car_present: 여는 순간 차가 이미 센서 위에 있는가"""
+        if not self.is_open:
+            self._open_fn()
+        self.is_open, self._opened_at = True, now
+        self._seen_car, self._clear_since = car_present, None
+
+    def close(self):
+        if self.is_open:
+            self._close_fn()
+        self.is_open = False
+
+    def update(self, now, car_present):
+        if not self.is_open:
+            return
+        if car_present:
+            self._seen_car, self._clear_since = True, None
+        elif self._seen_car:
+            if self._clear_since is None:
+                self._clear_since = now
+            if now - self._clear_since >= self.delay:
+                self.close()
+        elif now - self._opened_at >= self.timeout:
+            self.close()
+
+
+# ══ 센서 거리 판정 ═══════════════════════════════════════
+CAR, EMPTY, ERROR = "car", "empty", "error"
+SIM_CAR_MM = 20                          # SIM: 차가 있을 때 센서가 재는 거리
+
+
+def classify_mm(mm):
+    """바닥 센서가 잰 거리(mm, 안 잡히면 None) → 차 / 빈칸 / 센서 오류.
+    센서와 너무 가까운 물체(바닥에 붙은 낮은 물체, 센서를 덮은 손가락 등)는 차가 아니라 오류로 본다."""
+    if mm is None or mm > config.SENSOR_CAR_MAX_MM:
+        return EMPTY
+    if mm < config.SENSOR_TOO_CLOSE_MM:
+        return ERROR
+    return CAR
+
+
+# ══ SIM 구현 ════════════════════════════════════════════
+class _SimBase:
+    def __init__(self, name, verbose=True):
+        self.name, self.verbose = name, verbose
+        self.camera_source = None        # 번호판 문자열 또는 이미지 파일 이름/경로
+        self.history = []                # 콘솔에 찍은 출력 (테스트용)
+
+    def _say(self, msg):
+        self.history.append(msg)
+        if self.verbose:
+            print(f"  [SIM {self.name}] {msg}")
+
+    def capture(self):
+        """지정한 번호판 문자열(PlateText) 또는 tests/plates/의 이미지를 돌려준다"""
+        src = self.camera_source
+        if not src:
+            return PlateText("")
+        path = src if os.path.isfile(src) else os.path.join(config.PLATES_DIR, src)
+        if os.path.isfile(path):
+            return path                  # plate_ocr.read_plate가 파일을 읽는다
+        return PlateText(src)
+
+    def close(self):
+        pass
+
+
+class SimMainHardware(_SimBase):
+    def __init__(self, verbose=True):
+        super().__init__("파이1", verbose)
+        self.spot_state = {s: False for s in config.SPOTS}   # 칸 센서: 차가 있는가
+        self.spot_mm = {}                                     # 칸 → 거리(mm). 정하면 spot_state 대신 사용
+        self.leds = {s: "off" for s in config.SPOTS}
+        self.beeps = []
+        # 출구 (gate_*) / 입구 (entry_*): 센서에 차가 있는가, 정하면 그 거리(mm)를 잰 것으로, 차단봉 상태
+        self.gate_state, self.gate_mm, self.gate_is_open = False, None, False
+        self.entry_state, self.entry_mm, self.entry_is_open = False, None, False
+
+    @staticmethod
+    def _mm(mm, state):
+        if mm is not None:
+            return mm
+        return SIM_CAR_MM if state else None
+
+    def read_gate_mm(self):
+        return self._mm(self.gate_mm, self.gate_state)
+
+    def read_gate(self):
+        return classify_mm(self.read_gate_mm()) == CAR
+
+    def gate_open(self):
+        self.gate_is_open = True
+        self._say("출구 차단봉 열림")
+
+    def gate_close(self):
+        self.gate_is_open = False
+        self._say("출구 차단봉 닫힘")
+
+    def read_entry_mm(self):
+        return self._mm(self.entry_mm, self.entry_state)
+
+    def read_entry(self):
+        return classify_mm(self.read_entry_mm()) == CAR
+
+    def entry_open(self):
+        self.entry_is_open = True
+        self._say("입구 차단봉 열림")
+
+    def entry_close(self):
+        self.entry_is_open = False
+        self._say("입구 차단봉 닫힘")
+
+    def read_spot_mm(self, spot):
+        if spot in self.spot_mm:
+            return self.spot_mm[spot]
+        return SIM_CAR_MM if self.spot_state[spot] else None
+
+    def read_spot(self, spot):
+        return classify_mm(self.read_spot_mm(spot)) == CAR
+
+    def set_led(self, spot, color):
+        if self.leds[spot] != color:
+            self.leds[spot] = color
+            self._say(f"LED {spot} = {color}")
+
+    def beep(self, times=1):
+        self.beeps.append(times)
+        self._say(f"부저 {times}회")
+
+
+
+class SimEntryHardware(_SimBase):
+    def __init__(self, verbose=True):
+        super().__init__("파이2", verbose)
+        self.lcd = {1: ("", ""), 2: ("", "")}
+
+    def _lcd(self, n, line1, line2):
+        if self.lcd[n] != (line1, line2):
+            self.lcd[n] = (line1, line2)
+            self._say(f"LCD{n} [{line1:<16}|{line2:<16}]")
+
+    def lcd1(self, line1, line2=""):
+        self._lcd(1, line1, line2)
+
+    def lcd2(self, line1, line2=""):
+        self._lcd(2, line1, line2)
+
+
+# ══ 실제 구현 (라즈베리파이 전용) ══════════════════════════════
+# TODO(파이에서 확인): 아래 Real* 클래스는 노트북에서 실행해 볼 수 없다.
+#   README의 '실제 파이 체크리스트' 순서대로 부품별로 확인할 것.
+def _pigpio_factory():
+    """서보 떨림 방지용 pigpio 핀 팩토리. pigpiod가 꺼져 있으면 기본 팩토리로 대체."""
+    try:
+        from gpiozero.pins.pigpio import PiGPIOFactory
+        return PiGPIOFactory()
+    except Exception as e:      # noqa: BLE001 - 데몬 미실행 등
+        print(f"[hardware] pigpio 사용 불가({e}) → 소프트웨어 PWM 사용(서보가 떨릴 수 있음). "
+              "'sudo systemctl enable --now pigpiod' 확인")
+        return None
+
+
+class _RealSensor:
+    """TCRT5000 디지털 출력(DO). 감지 시 LOW가 기본, config.SENSOR_ACTIVE_LOW로 반전."""
+
+    def __init__(self, pin):
+        from gpiozero import DigitalInputDevice
+        self._dev = DigitalInputDevice(pin, pull_up=None, active_state=True)
+
+    def detected(self):
+        high = bool(self._dev.value)
+        return (not high) if config.SENSOR_ACTIVE_LOW else high
+
+    def distance(self):
+        """TCRT5000은 거리를 못 잰다: 감지되면 '차 거리'로, 아니면 None. (센서 오류 판별 불가)"""
+        return SIM_CAR_MM if self.detected() else None
+
+
+class _RealDistanceSensor:
+    """VL6180X 거리 센서 (I2C, 0~100mm). 칸마다 하나씩 판 밑면에서 위를 본다.
+    모든 VL6180X는 0x29 주소로 켜지므로 XSHUT 핀으로 하나씩 켜면서 주소를 바꿔 준다.
+    TODO(파이에서 확인): pip install adafruit-circuitpython-vl6180x smbus2"""
+
+    def __init__(self, i2c, address):
+        import adafruit_vl6180x
+        self._dev = adafruit_vl6180x.VL6180X(i2c, address=address)
+
+    def distance(self):
+        mm = self._dev.range
+        return mm if self._dev.range_status == 0 else None     # 0이 아니면 '아무것도 안 잡힘'(또는 범위 밖)
+
+
+def _make_sensors(names_pins):
+    """{이름: 핀} → {이름: 센서}. distance면 XSHUT 핀으로 하나씩 켜며 주소를 0x29 → SENSOR_I2C_ADDR로 바꾼다."""
+    if config.SENSOR_TYPE != "distance":
+        return {n: _RealSensor(p) for n, p in names_pins.items()}
+    import time
+    import board
+    import busio
+    from gpiozero import DigitalOutputDevice
+    from smbus2 import SMBus, i2c_msg
+    xshut = {n: DigitalOutputDevice(p, initial_value=False) for n, p in names_pins.items()}   # 모두 끔
+    time.sleep(0.05)
+    with SMBus(config.I2C_PORT) as bus:
+        for n in names_pins:
+            xshut[n].on()                                   # 하나만 켜면 0x29에 나타남
+            time.sleep(0.01)
+            addr = config.SENSOR_I2C_ADDR[n]
+            bus.i2c_rdwr(i2c_msg.write(0x29, [0x02, 0x12, addr]))   # 레지스터 0x0212 = 새 I2C 주소
+    i2c = busio.I2C(board.SCL, board.SDA)
+    sensors = {n: _RealDistanceSensor(i2c, config.SENSOR_I2C_ADDR[n]) for n in names_pins}
+    for n, dev in sensors.items():
+        dev._xshut = xshut[n]                               # 핀 객체가 사라지면 센서가 꺼지므로 붙잡아 둔다
+    return sensors
+
+
+class _RealServo:
+    def __init__(self, pin):
+        from gpiozero import AngularServo
+        # TODO(파이에서 확인): SG-90 펄스 폭(0.5~2.4ms)과 열림/닫힘 각도를 실제 차단봉에 맞게 조정
+        self._servo = AngularServo(pin, min_angle=0, max_angle=180,
+                                   min_pulse_width=0.0005, max_pulse_width=0.0024,
+                                   pin_factory=_pigpio_factory())
+        self._timer = None
+        self.move(config.SERVO_CLOSED_ANGLE)
+
+    def move(self, angle):
+        if self._timer:
+            self._timer.cancel()
+        self._servo.angle = angle
+        # 도착한 뒤 신호를 끊어 떨림과 발열을 줄인다
+        self._timer = threading.Timer(0.6, self._servo.detach)
+        self._timer.daemon = True
+        self._timer.start()
+
+
+class _RealContinuousServo:
+    """360° 연속회전 서보: 각도를 못 잡고 '도는 속도'만 정한다.
+    열기 = 정해진 시간만큼 한쪽으로 돌리고 멈춤, 닫기 = 반대로 같은 시간.
+    중간에 반대 명령이 오면 지금까지 돈 만큼만 되돌린다.
+    TODO(파이에서 확인): SERVO360_SPEED / SERVO360_OPEN_SEC / SERVO360_DIRECTION을 차단봉이 90° 도는 값으로"""
+
+    def __init__(self, pin, clock=None):
+        from gpiozero import Servo
+        import time
+        self._clock = clock or time.monotonic
+        self._servo = Servo(pin, pin_factory=_pigpio_factory())
+        self._servo.detach()                 # 신호가 없으면 연속회전 서보는 멈춘다
+        self._timer = None
+        self._pos = 0.0                      # 0 = 닫힘, OPEN_SEC = 열림 (돈 시간으로 추정)
+        self._moving = None                  # (시작 시각, 방향 +1/-1, 시작 위치)
+
+    def _update_pos(self):
+        if self._moving:
+            t0, d, p0 = self._moving
+            self._pos = min(max(p0 + d * (self._clock() - t0), 0.0), config.SERVO360_OPEN_SEC)
+
+    def _stop(self):
+        self._update_pos()
+        self._moving = None
+        self._servo.detach()
+
+    def turn_to(self, opened):
+        if self._timer:
+            self._timer.cancel()
+        self._update_pos()
+        target = config.SERVO360_OPEN_SEC if opened else 0.0
+        d = 1 if target > self._pos else -1
+        seconds = abs(target - self._pos)
+        if seconds < 0.02:
+            self._stop()
+            return
+        self._moving = (self._clock(), d, self._pos)
+        self._servo.value = d * config.SERVO360_DIRECTION * config.SERVO360_SPEED
+        self._timer = threading.Timer(seconds, self._stop)
+        self._timer.daemon = True
+        self._timer.start()
+
+
+class _RealGateServo:
+    """차단봉 서보: kind = "angle"(180° SG90, 각도로) / "continuous"(360°, 시간으로)"""
+
+    def __init__(self, pin, kind):
+        self.kind = kind
+        self._dev = _RealContinuousServo(pin) if kind == "continuous" else _RealServo(pin)
+
+    def open(self):
+        if self.kind == "continuous":
+            self._dev.turn_to(True)
+        else:
+            self._dev.move(config.SERVO_OPEN_ANGLE)
+
+    def close(self):
+        if self.kind == "continuous":
+            self._dev.turn_to(False)
+        else:
+            self._dev.move(config.SERVO_CLOSED_ANGLE)
+
+
+class _RealLCD:
+    def __init__(self, address):
+        self._lcd, self._shown = None, None
+        try:
+            from RPLCD.i2c import CharLCD
+            self._lcd = CharLCD("PCF8574", address, port=config.I2C_PORT, cols=16, rows=2)
+            self._lcd.clear()
+        except Exception as e:      # noqa: BLE001 - LCD가 없어도 나머지는 동작하게
+            print(f"[hardware] LCD 0x{address:02x} 초기화 실패: {e} ('i2cdetect -y 1'로 주소 확인)")
+
+    def show(self, line1, line2=""):
+        if self._lcd is None or self._shown == (line1, line2):
+            return
+        try:
+            for row, text in enumerate((line1, line2)):
+                self._lcd.cursor_pos = (row, 0)
+                self._lcd.write_string(text.ljust(16)[:16])
+            self._shown = (line1, line2)
+        except OSError as e:
+            print(f"[hardware] LCD 쓰기 실패: {e}")
+
+
+class _RealCamera:
+    def __init__(self):
+        from picamera2 import Picamera2
+        self._cam = Picamera2()
+        # picamera2의 "RGB888"은 메모리상 BGR 순서라 OpenCV에 그대로 넘길 수 있다
+        # TODO(파이에서 확인): 해상도·초점 거리(미니어처는 가까워서 렌즈를 돌려 맞춰야 할 수 있음)
+        self._cam.configure(self._cam.create_still_configuration(
+            main={"size": (1280, 720), "format": "RGB888"}))
+        self._cam.start()
+
+    def capture(self):
+        return self._cam.capture_array()
+
+    def close(self):
+        self._cam.stop()
+
+
+class _RealLeds:
+    """칸별 LED. (빨강, 초록) 쌍이면 2색 LED(또는 LED 2개), 핀이 숫자 하나면 단색 LED 1개.
+    2색: 초록 = 빈칸, 빨강 = 사용중, 주황(둘 다) = 예약석 대기, 빨강 깜빡 = 무단 주차
+    LED 1개: 켜짐 = 빈칸(초록), 꺼짐 = 사용중(빨강), 천천히 깜빡 = 예약석 대기(주황), 빠르게 깜빡 = 무단 주차"""
+
+    def __init__(self, pins):
+        from gpiozero import LED, PWMLED
+        high = not getattr(config, "LED_COMMON_ANODE", False)
+        self._leds = {}
+        for s, pin in pins.items():
+            if isinstance(pin, tuple):       # 빨강은 밝기 조절(주황 맞추기)이 되게 PWMLED
+                self._leds[s] = (PWMLED(pin[0], active_high=high), LED(pin[1], active_high=high))
+            else:
+                self._leds[s] = (LED(pin, active_high=high),)
+        self._state = {}
+
+    def set(self, spot, color):
+        if self._state.get(spot) == color:
+            return
+        self._state[spot] = color
+        leds = self._leds[spot]
+        for led in leds:
+            led.off()
+        if len(leds) == 1:
+            led = leds[0]
+            if color == "green":
+                led.on()
+            elif color == "orange":
+                led.blink(on_time=1.0, off_time=1.0)
+            elif color == "blink_red":
+                led.blink(on_time=0.15, off_time=0.15)
+            return
+        red, green = leds
+        if color == "blink_red":
+            red.blink(on_time=0.3, off_time=0.3)
+        else:
+            if color == "red":
+                red.on()
+            if color == "orange":                    # 주황 = 약한 빨강 + 초록
+                red.value = getattr(config, "LED_ORANGE_RED", 0.3)
+            if color in ("green", "orange"):
+                green.on()
+
+
+class RealMainHardware:
+    """파이 #1: 칸 센서 4 + 입구 센서 + 출구 센서, 2색 LED 4, 서보 2(입구·출구), 부저, 출구 카메라"""
+
+    def __init__(self):
+        sensors = _make_sensors({**config.PIN_SPOT_SENSORS, "entry": config.PIN_ENTRY_SENSOR,
+                                 "exit": config.PIN_EXIT_SENSOR})
+        self._spots = {s: sensors[s] for s in config.SPOTS}
+        self._entry_sensor, self._exit_sensor = sensors["entry"], sensors["exit"]
+        self._entry_servo = _RealGateServo(config.PIN_ENTRY_SERVO, config.ENTRY_SERVO_KIND)
+        self._exit_servo = _RealGateServo(config.PIN_EXIT_SERVO, config.EXIT_SERVO_KIND)
+        self._leds = _RealLeds(config.PIN_LEDS)
+        self._buzzer = None
+        if config.PIN_BUZZER is not None:
+            from gpiozero import Buzzer
+            self._buzzer = Buzzer(config.PIN_BUZZER)   # 능동 부저 기준. 안 달았으면 config에서 None
+        self._camera = _RealCamera()
+
+    def read_spot_mm(self, spot):
+        return self._spots[spot].distance()
+
+    def read_spot(self, spot):
+        return classify_mm(self.read_spot_mm(spot)) == CAR
+
+    def read_gate_mm(self):
+        return self._exit_sensor.distance()
+
+    def read_gate(self):
+        return classify_mm(self.read_gate_mm()) == CAR
+
+    def gate_open(self):
+        self._exit_servo.open()
+
+    def gate_close(self):
+        self._exit_servo.close()
+
+    def read_entry_mm(self):
+        return self._entry_sensor.distance()
+
+    def read_entry(self):
+        return classify_mm(self.read_entry_mm()) == CAR
+
+    def entry_open(self):
+        self._entry_servo.open()
+
+    def entry_close(self):
+        self._entry_servo.close()
+
+    def set_led(self, spot, color):
+        self._leds.set(spot, color)
+
+    def beep(self, times=1):
+        if self._buzzer:
+            self._buzzer.beep(on_time=0.12, off_time=0.12, n=times, background=True)
+
+    def capture(self):
+        return self._camera.capture()
+
+    def close(self):
+        self._camera.close()
+
+
+class RealEntryHardware:
+    """파이 #2 (GrovePi): LCD 2개(GrovePi I2C 포트) + 입구 카메라. GPIO는 쓰지 않는다."""
+
+    def __init__(self):
+        self._lcd1, self._lcd2 = _RealLCD(config.LCD1_ADDR), _RealLCD(config.LCD2_ADDR)
+        self._camera = _RealCamera()
+
+    def lcd1(self, line1, line2=""):
+        self._lcd1.show(line1, line2)
+
+    def lcd2(self, line1, line2=""):
+        self._lcd2.show(line1, line2)
+
+    def capture(self):
+        return self._camera.capture()
+
+    def close(self):
+        self._camera.close()
+
+
+def make_main_hardware(sim=None, verbose=True):
+    sim = config.SIM if sim is None else sim
+    return SimMainHardware(verbose) if sim else RealMainHardware()
+
+
+def make_entry_hardware(sim=None, verbose=True):
+    sim = config.SIM if sim is None else sim
+    return SimEntryHardware(verbose) if sim else RealEntryHardware()
+
+
+if __name__ == "__main__":
+    # 파이 #1에서: python3 hardware.py --sensors  → 센서 6개를 0.5초마다 찍는다
+    #              python3 hardware.py --gates    → 입구·출구 차단봉을 열고 닫아 본다 (각도·360° 시간 맞추기)
+    import sys
+    import time
+    if "--sensors" in sys.argv:
+        hw = make_main_hardware()
+        try:
+            while True:
+                vals = {**{s: hw.read_spot_mm(s) for s in config.SPOTS},
+                        "입구": hw.read_entry_mm(), "출구": hw.read_gate_mm()}
+                print("  ".join(f"{k}={'-' if v is None else f'{v:.0f}mm'}({classify_mm(v)})"
+                                for k, v in vals.items()))
+                time.sleep(0.5)
+        except KeyboardInterrupt:
+            pass
+    elif "--gates" in sys.argv:
+        hw = make_main_hardware()
+        for name, op, cl in (("입구", hw.entry_open, hw.entry_close), ("출구", hw.gate_open, hw.gate_close)):
+            print(f"{name} 차단봉 열기"); op(); time.sleep(2)
+            print(f"{name} 차단봉 닫기"); cl(); time.sleep(2)
+        hw.close()
+    else:
+        print("사용법 (파이 #1): python3 hardware.py --sensors   센서 6개 확인\n"
+              "                 python3 hardware.py --gates     차단봉 2개 열고 닫기")

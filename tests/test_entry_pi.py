@@ -1,0 +1,143 @@
+"""파이 #1(입구 센서·차단봉) ↔ 파이 #2(입구 카메라·LCD) 통신, 파이 #1 출구 흐름"""
+import config
+from helpers import World
+
+
+def arrive(w, plate, extra=0.4):
+    """입구 센서에 차가 오고, 파이 #2가 촬영 요청을 가져가 찍을 때까지"""
+    w.ehw.camera_source = plate
+    w.hw.entry_state = True
+    w.settle()
+    w.run(extra)
+
+
+def test_입구_센서가_촬영을_요청하고_파이2가_찍어_보내면_파이1이_차단봉을_연다():
+    w = World()
+    w.run(1.1)
+    assert w.ehw.lcd[1] == ("EMPTY 3/3", "VAN P4: RSVD")   # 동기화로 받아 온 문구
+    w.ehw.camera_source = "12가3456"
+    w.hw.entry_state = True
+    w.settle()
+    assert w.c.capture is not None or w.c.last_entry["seq"] == 1
+    w.run(0.4)
+    assert w.c.capture is None and w.node.last_result["spot"] == "P1"
+    assert w.hw.entry_is_open and w.c.status()["entry_gate_open"] and w.c.status()["entry_online"]
+    assert w.ehw.lcd == {1: ("EMPTY 2/3", "VAN P4: RSVD"), 2: ("WELCOME!", "GO TO P1")}
+    w.hw.entry_state = False
+    w.run(config.GATE_CLOSE_DELAY + 0.2)
+    assert not w.hw.entry_is_open
+    w.run(config.LCD_HOLD_SEC)
+    assert w.ehw.lcd[2] == ("PARKING SYSTEM", "")
+
+
+def test_차가_지나가는_동안에는_다시_찍지_않는다():
+    w = World()
+    arrive(w, "12가3456")
+    assert w.node.last_result["seq"] == 1
+    w.run(1)
+    assert w.node.last_result["seq"] == 1 and w.c.capture is None
+
+
+def test_만차면_차단봉을_열지_않는다():
+    w = World()
+    for i in range(3):
+        w.enter(f"1{i}가000{i}")
+    arrive(w, "99하9999")
+    assert not w.hw.entry_is_open and w.node.last_result["reason"] == "full"
+    assert w.ehw.lcd[2] == ("SORRY", "FULL") and w.ehw.lcd[1][0] == "FULL"
+
+
+def test_인식_실패_차가_떠나면_대기_표시가_풀린다():
+    w = World()
+    arrive(w, "???")
+    assert w.c.pending_entry and w.node.last_result["reason"] == "ocr_fail"
+    w.hw.entry_state = False
+    w.settle()
+    assert not w.c.pending_entry
+
+
+def test_파이2가_꺼져_있으면_시간이_지나_수동_처리로_넘긴다():
+    w = World()
+    w.http.fail = 10 ** 6
+    arrive(w, "12가3456", extra=config.CAPTURE_TIMEOUT_SEC + 0.2)
+    assert not w.hw.entry_is_open and w.c.pending_entry and w.c.capture is None
+    assert "응답 없음" in w.db.events(alerts_only=True)[0]["message"]
+    assert w.ehw.lcd[1] == ("CONNECTING...", "")
+    assert sum("연결할 수 없음" in l for l in w.logs) == 1   # 같은 오류를 계속 찍지 않는다
+    r = w.c.admit("12가3456")                                # 관리 화면에서 직접 입력
+    assert r["ok"] and w.hw.entry_is_open
+    w.http.fail = 0
+    w.run(0.5)
+    assert w.ehw.lcd[1][0] == "EMPTY 2/3"
+
+
+def test_번호판_전송_실패는_3번_재시도():
+    w = World()
+    orig, calls = w.http.post, []
+
+    def flaky(path, data):
+        if path == "/api/entry" and len(calls) < 2:
+            calls.append(path)
+            raise ConnectionError("연결 거부")
+        return orig(path, data)
+    w.http.post = flaky
+    arrive(w, "12가3456")
+    assert len(calls) == 2 and len(w.sleeps) == 2
+    assert w.hw.entry_is_open and w.node.last_result["ok"]
+
+
+def test_늦게_온_번호판은_무시한다():
+    w = World()
+    r = w.c.entry_request("12가3456", seq=5)
+    assert r["reason"] == "stale" and not r["open"] and not w.hw.entry_is_open
+
+
+def test_파이2가_끊기면_관리_화면에_표시():
+    w = World()
+    w.run(1.1)
+    assert w.c.status()["entry_online"]
+    w.http.fail = 10 ** 6
+    w.run(5)
+    assert not w.c.status()["entry_online"]
+
+
+def test_관리_화면에서_입차_차단봉_수동_열기():
+    w = World()
+    w.c.open_entry_gate()
+    assert w.hw.entry_is_open
+    w.run(config.GATE_TIMEOUT + 1)
+    assert not w.hw.entry_is_open
+
+
+def test_출구는_파이1이_직접_찍고_요금_계산_후_연다():
+    w = World()
+    w.enter("12가3456"); w.park("P1"); w.leave("P1")
+    w.hw.camera_source = "12가3456"
+    w.hw.gate_state = True
+    w.settle()
+    assert w.hw.gate_is_open and w.c.last_exit["spot"] == "P1" and w.c.last_exit["fee"] == 0
+    assert "12가3456" not in w.c.pm.records and w.hw.beeps[-1] == 2
+    w.hw.gate_state = False
+    w.run(1.5)
+    assert w.hw.gate_is_open
+    w.run(1)
+    assert not w.hw.gate_is_open
+
+
+def test_출구에서_등록되지_않은_번호판과_인식_실패는_열지_않고_알림():
+    w = World()
+    r, opened = w.exit("77사7777")
+    assert not opened and r["error"] == "unknown_plate"
+    r, opened = w.exit("???")
+    assert not opened and r["error"] == "plate_unreadable"
+    assert [e["kind"] for e in w.db.events(alerts_only=True)][:2] == ["ocr_fail", "unknown_exit"]
+
+
+def test_앞차가_지나가고_닫히기_전에_온_다음_차도_찍는다():
+    w = World()
+    arrive(w, "12가3456")
+    w.hw.entry_state = False
+    w.settle()                                       # 차단봉은 아직 열려 있다 (2초 뒤 닫힘)
+    assert w.hw.entry_is_open
+    arrive(w, "34나5678")
+    assert w.node.last_result["plate"] == "34나5678" and w.node.last_result["spot"] == "P2"

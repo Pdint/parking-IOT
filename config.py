@@ -1,0 +1,102 @@
+"""설정 모음: 핀, 칸, 요금, 네트워크. 값은 여기서만 바꾸면 된다.
+
+환경변수로 덮어쓸 수 있는 것
+  PARKING_SIM=1/0     SIM 모드 강제 (기본: 라즈베리파이가 아니면 SIM)
+  PARKING_DEMO=1      요금 데모 배율(1분을 10분처럼)
+  MAIN_PI_HOST=...    파이 #1 주소 (파이 #2 카메라·LCD 노드에서 사용)
+"""
+import os
+
+
+def _on_raspberry_pi():
+    try:
+        with open("/proc/device-tree/model") as f:
+            return "Raspberry Pi" in f.read()
+    except OSError:
+        return False
+
+
+def _env_flag(name, default):
+    v = os.environ.get(name)
+    return default if v is None else v.strip().lower() in ("1", "true", "yes", "on")
+
+
+# ── 실행 모드 ─────────────────────────────────────────
+SIM = _env_flag("PARKING_SIM", not _on_raspberry_pi())
+
+# ── 주차칸 ───────────────────────────────────────────
+GENERAL_SPOTS = ["P1", "P2", "P3"]        # 배정 순서 (가운데 2x2 배치: 위 P1 P2 / 아래 P3 P4)
+RESERVED_SPOT = "P4"                      # 13인승 대형차 전용 예약석
+SPOTS = GENERAL_SPOTS + [RESERVED_SPOT]
+
+# ── 파이 #1 핀 (BCM 번호) : 적외선 센서 6 + 서보 2 + 2색 LED 4 + 부저 + 출구 카메라 ──
+PIN_SPOT_SENSORS = {"P1": 5, "P2": 6, "P3": 13, "P4": 19}
+PIN_ENTRY_SENSOR = 4
+PIN_EXIT_SENSOR = 26
+PIN_ENTRY_SERVO = 18
+PIN_EXIT_SERVO = 21
+# 서보 종류: "angle" = 180° 서보(SG90, 각도로 열고 닫음) / "continuous" = 360° 연속회전 서보(시간으로)
+ENTRY_SERVO_KIND = "angle"
+EXIT_SERVO_KIND = "continuous"
+# 칸마다 2색 LED(다리 3개) 1개: (빨강 핀, 초록 핀)
+# 초록 = 빈칸, 빨강 = 사용중, 주황(둘 다) = 예약석 대기, 빨강 깜빡 = 무단 주차
+# 단색 LED 1개만 쓰면 {"P1": 17, ...}처럼 숫자 하나 (켜짐 = 빈칸, 깜빡임으로 나머지 구분)
+PIN_LEDS = {"P1": (17, 27), "P2": (22, 23), "P3": (24, 25), "P4": (12, 16)}
+# 가운데(공통) 다리를 GND에 꽂아서 켜지면 False(공통 캐소드), 3.3V에 꽂아야 켜지면 True(공통 애노드)
+LED_COMMON_ANODE = False
+# 주황일 때 빨강 밝기(0~1). 저항을 공통 다리에 1개만 달면 빨강이 세게 보여서 낮춰 둔다.
+# 주황이 빨강처럼 보이면 더 낮추고, 노랑/초록처럼 보이면 올린다
+LED_ORANGE_RED = 0.3
+PIN_BUZZER = 20                           # 선택: 부저를 안 달면 그냥 두면 된다
+
+# ── 파이 #2 (GrovePi) : LCD 2 (GrovePi I2C 포트) + 입구 카메라. GPIO 핀은 안 쓴다 ──
+I2C_PORT = 1                              # GrovePi의 I2C 포트 = 파이 I2C 1번 버스 (GrovePi 자체는 0x04)
+LCD1_ADDR = 0x27                          # 입구: 빈자리 수
+LCD2_ADDR = 0x26                          # 입차 안내: 이동할 칸
+SYNC_SEC = 0.3                            # 파이 #2가 파이 #1에 촬영 요청·LCD 문구를 물어보는 주기
+CAPTURE_TIMEOUT_SEC = 10                  # 입구 촬영을 요청하고 이 시간 안에 번호판이 안 오면 수동 처리
+
+# ── 센서 / 서보 ───────────────────────────────────────
+SENSOR_ACTIVE_LOW = True                  # HW-006(TCRT5000) 모듈: 감지 시 LOW. 반대면 False
+# 센서 종류: "distance" = VL6180X 거리 센서(mm를 잰다 → 너무 가까운 물체를 센서 오류로 거를 수 있음)
+#            "ir"       = TCRT5000 적외선 센서(있다/없다만 알아서 거리 판별 불가)
+SENSOR_TYPE = "ir"                        # 지금 쓰는 센서는 HW-006(적외선). VL6180X로 바꾸면 "distance"
+# 아래는 "distance"일 때만 쓴다. 바닥 센서가 위를 보고 거리를 잰다 (센서 면은 판 밑면, 바닥보다 10mm 아래)
+SENSOR_TOO_CLOSE_MM = 12                  # 이보다 가까우면 센서 오류: 바닥에 붙은 낮은 물체(스케이트보드 등)·센서를 덮은 손가락
+SENSOR_CAR_MAX_MM = 45                    # TOO_CLOSE ~ 이 거리 = 차 밑면. 더 멀거나 안 잡히면 빈칸
+# distance면 PIN_SPOT_SENSORS·PIN_ENTRY_SENSOR·PIN_EXIT_SENSOR가 각 센서의 XSHUT(켜기) 핀이 된다
+SENSOR_I2C_ADDR = {"P1": 0x30, "P2": 0x31, "P3": 0x32, "P4": 0x33, "exit": 0x34, "entry": 0x35}   # VL6180X는 모두 0x29로 켜져서 하나씩 바꿔 준다
+DEBOUNCE_SEC = 0.5                        # 센서 값이 이 시간 이상 유지돼야 반영
+SERVO_CLOSED_ANGLE = 0
+SERVO_OPEN_ANGLE = 90
+# 360° 서보: 값(-1~1)이 클수록 빨리 돈다. OPEN_SEC 동안 돌려서 차단봉이 90° 올라가게 맞춘다
+SERVO360_SPEED = 0.5
+SERVO360_OPEN_SEC = 0.4
+SERVO360_DIRECTION = 1                    # 열 때 반대로 돌면 -1
+GATE_CLOSE_DELAY = 2.0                    # 차가 센서를 벗어난 뒤 닫기까지(초)
+GATE_TIMEOUT = 15.0                       # 열었는데 차가 안 오면 닫기(초)
+
+# ── 로직 ─────────────────────────────────────────────
+EXIT_WINDOW_SEC = 30                      # T: 칸을 떠나 출구까지 최대 시간(초)
+OCR_RETRIES = 3                           # 첫 촬영 실패 후 다시 찍는 횟수
+PARK_TIMEOUT_SEC = 180                    # 입차 후 주차까지 최대 시간(초) - 주차 시점 추정용
+RELOCATE_WINDOW_SEC = 15                  # 칸을 비우고 다른 칸으로 옮겨 설 때까지 최대 시간(초)
+LCD_HOLD_SEC = 8                          # 안내 문구 유지 시간
+
+# ── 요금 ─────────────────────────────────────────────
+FEE_FREE_MIN = 10                         # 기본 무료(분)
+FEE_UNIT_MIN = 10                         # 과금 단위(분)
+FEE_PER_UNIT = 500                        # 단위당 요금(원)
+FEE_DEMO_SCALE = 10 if _env_flag("PARKING_DEMO", False) else 1   # 10이면 1분을 10분처럼
+
+# ── 네트워크 ──────────────────────────────────────────
+MAIN_PI_HOST = os.environ.get("MAIN_PI_HOST", "192.168.43.10")   # 파이 #1 주소
+MAIN_PI_PORT = 5000
+HTTP_RETRIES = 3                          # 첫 시도 실패 후 재시도 횟수
+HTTP_TIMEOUT = 3
+HTTP_RETRY_WAIT = 1.0
+
+# ── 파일 ─────────────────────────────────────────────
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+DB_PATH = os.path.join(BASE_DIR, "parking.db")
+PLATES_DIR = os.path.join(BASE_DIR, "tests", "plates")

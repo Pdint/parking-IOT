@@ -1,0 +1,127 @@
+import config
+import pytest
+
+from helpers import World
+
+
+@pytest.fixture
+def env():
+    w = World()
+    return w, w.client
+
+
+def test_관리_화면_페이지(env):
+    _, client = env
+    r = client.get("/")
+    html = r.get_data(as_text=True)
+    assert r.status_code == 200 and "내 차 찾기" in html and "setInterval(refresh, 2000)" in html
+    assert 'name="viewport"' in html
+
+
+def test_status(env):
+    w, client = env
+    w.enter("12가3456"); w.park("P1")
+    s = client.get("/api/status").get_json()
+    assert s["free"] == 2 and s["total"] == 3
+    assert [(p["name"], p["led"]) for p in s["spots"]] == [
+        ("P1", "red"), ("P2", "green"), ("P3", "green"), ("P4", "orange")]
+    assert s["spots"][0]["plates"] == ["12가3456"]
+    assert s["cars"][0]["text"] == "P1 · 0분 · 0원"
+    assert s["recent"][0]["plate"] == "12가3456" and s["alerts"] == []
+
+
+def test_exit_API(env):
+    w, client = env
+    w.enter("12가3456"); w.park("P1"); w.leave("P1")
+    r = client.post("/api/exit", json={"plate": "12가3456"}).get_json()
+    assert r == {"open": True, "fee": 0, "spot": "P1"}
+    r = client.post("/api/exit", json={"plate": "12가3456"}).get_json()   # 이미 나간 차
+    assert r["open"] is False
+    s = client.get("/api/status").get_json()
+    assert s["alerts"][0]["kind"] == "unknown_exit"
+    assert client.post("/api/exit", json={}).get_json()["open"] is False
+
+
+def test_exit_API로_보정_결과가_알림에_나온다(env):
+    w, client = env
+    w.enter("11가1111"); w.enter("22나2222")
+    w.park("P2"); w.park("P1"); w.leave("P2")
+    assert client.post("/api/exit", json={"plate": "11가1111"}).get_json()["spot"] == "P2"
+    s = client.get("/api/status").get_json()
+    assert s["cars"][0]["where"] == "P1 (추정)"
+    assert any("자동 보정" in a["message"] for a in s["alerts"])
+    found = client.get("/api/find?last4=2222").get_json()
+    assert found["cars"][0]["text"] == "P1 (추정) · 0분 · 0원"
+
+
+def test_find_입력_검사(env):
+    _, client = env
+    assert client.get("/api/find?last4=12").status_code == 400
+    assert client.get("/api/find?last4=0000").get_json() == {"ok": True, "cars": []}
+
+
+def test_reserve_API(env):
+    w, client = env
+    r = client.post("/api/reserve", json={"plate": "123가 4567"}).get_json()
+    assert r == {"ok": True, "reservations": ["123가4567"]}
+    assert w.enter("123가4567")[0]["spot"] == "P4"
+    r = client.post("/api/reserve", json={"plate": "123가4567", "action": "remove"}).get_json()
+    assert r["reservations"] == []
+    assert client.post("/api/reserve", json={"plate": "<script>"}).status_code == 400
+
+
+def test_수동_입차와_차단봉(env):
+    w, client = env
+    r = client.post("/api/manual/enter", json={"plate": "12가3456"}).get_json()
+    assert r == {"ok": True, "reason": "ok", "spot": "P1"}
+    assert w.hw.entry_is_open                        # 파이 #1이 바로 연다
+    w.run(20)                                        # 차가 안 지나가도 타임아웃으로 닫힘
+    assert not w.hw.entry_is_open
+    assert client.post("/api/manual/gate", json={"gate": "entry"}).get_json()["ok"]
+    assert w.hw.entry_is_open
+    assert client.post("/api/manual/enter", json={"plate": "abc"}).status_code == 400
+    assert client.post("/api/manual/gate", json={"gate": "x"}).status_code == 400
+
+
+def test_sync는_촬영_요청과_LCD_문구를_준다(env):
+    w, client = env
+    r = client.post("/api/entry/sync", json={}).get_json()
+    assert r["capture"] is None and r["lcd1"] == ["EMPTY 3/3", "VAN P4: RSVD"]
+    w.hw.entry_state = True
+    w.settle()
+    assert w.c.capture is not None or w.c.last_entry["seq"] == 1
+
+
+def test_entry_API(env):
+    w, client = env
+    w.node.tick = lambda *a, **k: None              # 파이 #2 대신 직접 보낸다
+    w.hw.entry_state = True
+    w.settle()
+    seq = client.post("/api/entry/sync", json={}).get_json()["capture"]
+    assert seq and client.post("/api/entry/sync", json={}).get_json()["lcd2"] == ["PLEASE WAIT", "READING PLATE"]
+    r = client.post("/api/entry", json={"plate": "12가 3456", "seq": seq}).get_json()
+    assert r["ok"] and r["open"] and r["spot"] == "P1" and r["lcd2"] == ["WELCOME!", "GO TO P1"]
+    assert w.hw.entry_is_open
+    w.hw.entry_state = False
+    w.run(config.GATE_CLOSE_DELAY + 0.5)
+    w.hw.entry_state = True
+    w.settle()
+    seq = client.post("/api/entry/sync", json={}).get_json()["capture"]
+    r = client.post("/api/entry", json={"plate": None, "seq": seq}).get_json()
+    assert not r["open"] and r["reason"] == "ocr_fail" and r["lcd2"] == ["PLATE ERROR", ""]
+    assert w.c.status()["pending_entry"]
+    r = client.post("/api/entry", json={"plate": "34나5678", "seq": seq}).get_json()
+    assert r["reason"] == "stale"                   # 같은 요청에 두 번 답하면 무시
+
+
+def test_출차_차단봉_수동_열기는_파이1이_바로_연다(env):
+    w, client = env
+    assert client.post("/api/manual/gate", json={"gate": "exit"}).get_json()["ok"]
+    assert w.hw.gate_is_open
+
+
+def test_수동_출차는_요금_계산_후_출차_차단봉을_연다(env):
+    w, client = env
+    w.enter("12가3456"); w.park("P1"); w.leave("P1")
+    r = client.post("/api/manual/exit", json={"plate": "12가3456"}).get_json()
+    assert r["ok"] and r["spot"] == "P1" and w.hw.gate_is_open

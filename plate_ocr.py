@@ -1,0 +1,301 @@
+"""사진 → 번호판 문자열 (OpenCV 전처리 + Tesseract kor)
+
+cv2 / pytesseract는 실제로 이미지를 읽을 때만 import한다.
+(SIM에서 번호판 문자열만 쓰면 설치하지 않아도 된다)
+"""
+import re
+
+# 지역명이 붙은 번호판(영업용 '경남 12바 3456', 옛 번호판 '서울 12 / 가 3456')도 받는다
+REGIONS = ("서울", "부산", "대구", "인천", "광주", "대전", "울산", "세종", "경기", "강원",
+           "충북", "충남", "전북", "전남", "경북", "경남", "제주")
+_REGION_ALT = "|".join(REGIONS)
+# 지금 번호판 '12가3456'·'123가4567', 지역명 번호판 '경남12가3456',
+# 1996년 이전 옛 번호판은 지역명 + 한 자리 숫자 '서울1가2345' (지역명 없이 한 자리는 없음)
+PLATE_RE = re.compile(r"^(?:(?:" + _REGION_ALT + r")?\d{2,3}|(?:" + _REGION_ALT + r")\d)[가-힣]\d{4}$")
+_REGION_PREFIX = re.compile(r"^(?:" + "|".join(REGIONS) + ")")
+
+# 실제 번호판에 쓰이는 한글만 허용하면 '너'를 '녀'로 읽는 식의 오인식이 줄어든다
+PLATE_HANGUL = "가나다라마거너더러머버서어저고노도로모보소오조구누두루무부수우주하허호배바사아자"
+REGION_HANGUL = "".join(sorted(set("".join(REGIONS))))
+
+# 번호판 후보로 볼 최소 크기(화면 면적 대비). 미니어처 번호판은 화면에서 작게 찍히므로 낮게 잡는다.
+# 1280x720 기준 0.2% ≈ 폭 100px짜리 번호판. 오검출 후보는 OCR + 정규식에서 걸러진다.
+MIN_PLATE_AREA = 0.002
+REGION_COLUMN = (0.06, 0.18)  # 영업용 한 줄 번호판에서 지역명 칸과 숫자 사이 경계가 있는 범위(잘라낸 이미지 폭 기준)
+TWO_LINE_MAX_RATIO = 3.0      # 가로/세로 비가 이보다 작으면 두 줄 번호판으로 읽는다
+
+
+class PlateText(str):
+    """SIM 카메라가 '사진 대신' 돌려주는 번호판 문자열"""
+
+
+def normalize(text):
+    """공백을 없애고 번호판 형식에 맞으면 그 문자열, 아니면 None"""
+    if not text:
+        return None
+    t = re.sub(r"\s+", "", str(text))
+    return t if PLATE_RE.match(t) else None
+
+
+def core(plate):
+    """지역명을 뗀 번호판 ('경남12가3456' → '12가3456')"""
+    return _REGION_PREFIX.sub("", plate or "")
+
+
+def same_plate(a, b):
+    """같은 차인가. 한쪽에서 OCR이 지역명을 놓친 경우도 같은 차로 본다(지역명이 서로 다르면 다른 차)."""
+    if not a or not b:
+        return False
+    if a == b:
+        return True
+    return core(a) == core(b) and (core(a) == a or core(b) == b)
+
+
+def _load(source):
+    import cv2
+    if isinstance(source, str):
+        img = cv2.imread(source)
+        if img is None:
+            raise FileNotFoundError(f"이미지를 읽을 수 없음: {source}")
+        return img
+    return source
+
+
+def _order_corners(pts):
+    """네 꼭짓점을 좌상, 우상, 우하, 좌하 순으로"""
+    import numpy as np
+    pts = pts.reshape(4, 2).astype("float32")
+    s, d = pts.sum(axis=1), np.diff(pts, axis=1).ravel()
+    return np.array([pts[s.argmin()], pts[d.argmin()], pts[s.argmax()], pts[d.argmax()]], "float32")
+
+
+def find_plate_regions(img, max_regions=3):
+    """흑백 → 블러 → 엣지 → 사각형 윤곽. 번호판 후보(네 꼭짓점)를 가능성 높은 순으로 돌려준다."""
+    import cv2
+    import numpy as np
+    gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+    blur = cv2.GaussianBlur(gray, (5, 5), 0)
+    edges = cv2.Canny(blur, 50, 150)
+    edges = cv2.dilate(edges, np.ones((3, 3), np.uint8))           # 끊어진 테두리 잇기
+    contours, _ = cv2.findContours(edges, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)
+    min_area = img.shape[0] * img.shape[1] * MIN_PLATE_AREA
+    found = []
+    for c in sorted(contours, key=cv2.contourArea, reverse=True)[:60]:
+        if cv2.contourArea(c) < min_area:
+            break
+        quad = cv2.approxPolyDP(c, 0.03 * cv2.arcLength(c, True), True)
+        if len(quad) != 4 or not cv2.isContourConvex(quad):
+            continue
+        corners = _order_corners(quad)
+        w = np.linalg.norm(corners[1] - corners[0])
+        h = np.linalg.norm(corners[3] - corners[0])
+        if h < 10 or not 2.0 <= w / h <= 7.0:                       # 번호판은 가로로 긴 사각형
+            continue
+        mask = np.zeros(gray.shape, np.uint8)
+        cv2.fillConvexPoly(mask, corners.astype(np.int32), 255)
+        brightness = cv2.mean(gray, mask)[0]                        # 번호판 바탕은 밝다
+        if any(np.abs(corners - f[1]).max() < 15 for f in found):   # 같은 사각형의 안/바깥 윤곽
+            continue
+        found.append((brightness, corners))
+    found.sort(key=lambda f: -f[0])
+    return [c for _, c in found[:max_regions]]
+
+
+def crop_and_binarize(img, corners=None, height=120, margin_y=0.12):
+    """후보 영역을 반듯하게 펴서 잘라 확대하고 이진화(Otsu). corners가 없으면 전체 이미지."""
+    import cv2
+    import numpy as np
+    if corners is not None:
+        w = int(max(np.linalg.norm(corners[1] - corners[0]), np.linalg.norm(corners[2] - corners[3])))
+        h = int(max(np.linalg.norm(corners[3] - corners[0]), np.linalg.norm(corners[2] - corners[1])))
+        dst = np.array([[0, 0], [w - 1, 0], [w - 1, h - 1], [0, h - 1]], "float32")
+        img = cv2.warpPerspective(img, cv2.getPerspectiveTransform(corners, dst), (w, h))
+        mx, my = int(w * 0.04), int(h * margin_y)                    # 테두리 선이 '1'로 읽히지 않게 잘라냄
+        img = img[my:h - my, mx:w - mx]
+    gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+    scale = height / gray.shape[0]
+    gray = cv2.resize(gray, None, fx=scale, fy=scale,
+                      interpolation=cv2.INTER_CUBIC if scale > 1 else cv2.INTER_AREA)
+    gray = cv2.GaussianBlur(gray, (3, 3), 0)
+    _, binary = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+    if (binary < 128).mean() > 0.5:        # 옛 초록 번호판: 어두운 바탕에 흰 글자 → 뒤집어 검은 글자로
+        binary = 255 - binary
+    return cv2.copyMakeBorder(binary, 20, 20, 20, 20, cv2.BORDER_CONSTANT, value=255)
+
+
+def _ocr(binary, two_line=False):
+    import pytesseract
+    # --psm 7: 한 줄짜리 글자 / --psm 6: 여러 줄 덩어리 (두 줄 번호판)
+    psm = 6 if two_line else 7
+    whitelist = "0123456789" + PLATE_HANGUL + REGION_HANGUL
+    text = pytesseract.image_to_string(
+        binary, lang="kor", config=f"--psm {psm} --oem 1 -c tessedit_char_whitelist={whitelist}")
+    return "".join(text.split())          # 두 줄이면 윗줄 + 아랫줄을 이어 붙인다
+
+
+def _ocr_two_lines(binary):
+    """두 줄 번호판: 글자가 가장 적은 가로줄에서 위/아래로 나눠 각각 한 줄로 읽는다"""
+    import cv2
+    import numpy as np
+    h = binary.shape[0]
+    ink = (binary < 128).sum(axis=1)
+    lo, hi = int(h * 0.25), int(h * 0.6)
+    cut = lo + int(np.argmin(ink[lo:hi]))
+    def pad(part):
+        return cv2.copyMakeBorder(part, 20, 20, 0, 0, cv2.BORDER_CONSTANT, value=255)
+
+    return _ocr(pad(binary[:cut])) + _ocr(pad(binary[cut:]))
+
+
+def _runs(mask, min_gap=1):
+    """True 구간 [(시작, 끝)] - 사이 빈칸이 min_gap보다 짧으면 한 구간으로 본다"""
+    runs, start, last = [], None, None
+    for i, on in enumerate(mask):
+        if not on:
+            continue
+        if start is None:
+            start = i
+        elif i - last > min_gap:
+            runs.append((start, last))
+            start = i
+        last = i
+    if start is not None:
+        runs.append((start, last))
+    return runs
+
+
+def _ocr_vertical_region(binary):
+    """영업용 한 줄 번호판: 왼쪽에 지역명이 세로로 쌓여 있으면('경' 위 '남' 아래) 따로 읽는다.
+    맨 왼쪽 글자 덩어리가 가운데 빈 줄로 위아래 두 덩어리로 나뉠 때만 지역명으로 본다(숫자는 안 나뉜다).
+    그런 모양이 없으면 None. 있으면 '경남12바3456', 지역명을 못 읽었으면 지역명을 뺀 '12바3456'
+    (통째로 다시 읽으면 세로 글자를 숫자로 읽어 '312바3456'처럼 틀리므로 그렇게 하지 않는다)."""
+    import numpy as np
+    ink = binary < 128
+    h = binary.shape[0]
+    cols = _runs(ink.any(axis=0), min_gap=max(6, h // 15))
+    if len(cols) < 2:
+        return None
+    x0, x1 = cols[0]
+    profile = ink[:, x0:x1 + 1].sum(axis=1)                   # 줄마다 잉크 양
+    ys = np.where(profile > 0)[0]
+    y0, y1 = int(ys[0]), int(ys[-1])
+    lo, hi = y0 + int(0.3 * (y1 - y0)), y0 + int(0.7 * (y1 - y0))
+    if hi <= lo:
+        return None
+    cut = lo + int(np.argmin(profile[lo:hi + 1]))
+    # 가운데에 잉크가 거의 없는 줄이 있어야 '위아래 두 글자'다 (흐려서 붙은 경우도 잡도록 완전히 빌 필요는 없다)
+    if profile[cut] > 0.2 * profile.max():
+        return None
+    rest = binary[:, cols[1][0] - 4:]
+    rest_rows = _runs((rest < 128).any(axis=1))
+    text_h = rest_rows[-1][1] - rest_rows[0][0] + 1          # 오른쪽 큰 글자의 높이
+    # 위·아래 글자를 큰 글자 높이로 키워 옆으로 나란히 붙이면 '경남12바3456' 한 줄이 된다
+    line = _side_by_side([binary[y0:cut, x0:x1 + 1], binary[cut:y1 + 1, x0:x1 + 1], rest], text_h)
+    text = _ocr(line)
+    if text[:2] in REGIONS and normalize(text):
+        return text
+    return _ocr(rest)
+
+
+def _side_by_side(parts, text_h):
+    import cv2
+    import numpy as np
+    out = []
+    for part in parts:
+        ys = np.where((part < 128).any(axis=1))[0]
+        part = part[ys[0]:ys[-1] + 1]
+        scale = text_h / part.shape[0]
+        part = cv2.resize(part, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
+        _, part = cv2.threshold(part, 127, 255, cv2.THRESH_BINARY)
+        out += [part, np.full((part.shape[0], max(6, text_h // 6)), 255, np.uint8)]
+    line = np.hstack(out)
+    return cv2.copyMakeBorder(line, 20, 20, 20, 20, cv2.BORDER_CONSTANT, value=255)
+
+
+def _drop_region_column(binary):
+    """지역명 칸과 숫자 사이(잉크가 가장 적은 세로줄)에서 잘라 오른쪽만 남긴다"""
+    import numpy as np
+    w = binary.shape[1]
+    lo, hi = int(w * REGION_COLUMN[0]), int(w * REGION_COLUMN[1])
+    cut = lo + int(np.argmin((binary[:, lo:hi] < 128).sum(axis=0)))
+    return binary[:, cut:]
+
+
+def _is_yellow(img, corners):
+    """번호판 바탕이 노란색인가 (영업용). 흰 바탕은 채도가 낮다."""
+    import cv2
+    import numpy as np
+    mask = np.zeros(img.shape[:2], np.uint8)
+    cv2.fillConvexPoly(mask, corners.astype(np.int32), 255)
+    hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
+    hue, sat, _ = (np.median(hsv[..., i][mask > 0]) for i in range(3))
+    return 15 <= hue <= 40 and sat >= 80
+
+
+def _is_two_line(corners):
+    import numpy as np
+    w = np.linalg.norm(corners[1] - corners[0])
+    h = np.linalg.norm(corners[3] - corners[0])
+    return w / h < TWO_LINE_MAX_RATIO
+
+
+def read_plate(source):
+    """source: PlateText(SIM) / 이미지 경로 / BGR numpy 이미지 → 번호판 또는 None"""
+    if isinstance(source, PlateText):
+        return normalize(source)
+    img = _load(source)
+    for corners in find_plate_regions(img):
+        two = _is_two_line(corners)
+        for mode in (two, not two):                       # 짐작한 형태로 먼저, 안 되면 반대로
+            if mode:
+                binary = crop_and_binarize(img, corners, height=220, margin_y=0.05)
+                texts = (f(binary) for f in (_ocr_two_lines, lambda b: _ocr(b, two_line=True)))
+            else:
+                binary = crop_and_binarize(img, corners)
+                # 세로 지역명이 있으면 그 결과만 쓴다: 그냥 읽으면 '경남'을 숫자로 읽어 '312바3456'처럼 틀린다
+                vertical = _ocr_vertical_region(binary)
+                if vertical is not None:
+                    texts = (vertical,)
+                elif _is_yellow(img, corners):
+                    # 영업용인데 지역명이 너무 작아 못 찾음 → 지역명 칸을 잘라내고 나머지만 읽는다
+                    texts = (_ocr(_drop_region_column(binary)),)
+                else:
+                    texts = (_ocr(binary),)
+            for text in texts:
+                plate = normalize(text)
+                if plate:
+                    return plate
+    return None
+
+
+def check_accuracy(folder, verbose=True):
+    """folder/labels.csv (file,plate) 의 이미지를 읽어 (맞은 수, 전체, 상세)를 돌려준다"""
+    import csv
+    import os
+    import time
+    with open(os.path.join(folder, "labels.csv"), encoding="utf-8") as f:
+        rows = list(csv.DictReader(f))
+    details, correct = [], 0
+    for row in rows:
+        t = time.time()
+        got = read_plate(os.path.join(folder, row["file"]))
+        ok = got == row["plate"]
+        correct += ok
+        details.append((row["file"], row["plate"], got, ok))
+        if verbose:
+            print(f"[{'O' if ok else 'X'}] {row['file']}  정답 {row['plate']}  "
+                  f"인식 {got or '실패'}  ({time.time() - t:.2f}초)")
+    if verbose:
+        print(f"\n정확도 {correct}/{len(rows)} = {correct / max(1, len(rows)):.0%}")
+    return correct, len(rows), details
+
+
+if __name__ == "__main__":
+    import os
+    import sys
+    target = sys.argv[1] if len(sys.argv) > 1 else os.path.join(
+        os.path.dirname(os.path.abspath(__file__)), "tests", "plates")
+    if os.path.isdir(target):
+        check_accuracy(target)              # python3 plate_ocr.py [폴더]
+    else:
+        print(read_plate(target) or "인식 실패")   # python3 plate_ocr.py 사진.jpg

@@ -1,0 +1,137 @@
+"""파이 #2 (GrovePi) 입구 카메라·LCD 노드: 파이 #1이 시키면 찍어서 번호판을 보내고, LCD 2개를 띄운다.
+
+입구 센서와 입구 차단봉은 파이 #1에 있다. 이 파이는 GPIO를 쓰지 않는다
+(LCD 2개는 GrovePi의 I2C 포트, 카메라는 CSI 포트).
+
+파이 #1과 주고받는 것 (HTTP, 같은 Wi-Fi, 이 파이가 먼저 묻는다)
+  0.3초마다 POST /api/entry/sync {}
+  받음       {"capture": 촬영 요청 번호 또는 null, "lcd1", "lcd2"}
+  촬영 요청이 새로 오면 찍고 OCR → POST /api/entry {"plate": "12가3456" 또는 null, "seq": 요청 번호}
+  받음       {"ok", "reason", "spot", "open", "lcd1", "lcd2"}   (차단봉은 파이 #1이 연다)
+
+실행:  MAIN_PI_HOST=<파이1 주소> python3 entry_pi.py
+"""
+import time
+
+import allocator
+import config
+from hardware import make_entry_hardware
+from plate_ocr import read_plate
+
+LCD_OFFLINE = ("CONNECTING...", "")          # 파이 #1과 연결이 안 될 때 LCD1
+LCD_NO_SERVER = ("SERVER ERROR", "PLEASE WAIT")
+
+
+class HttpClient:
+    """파이 #1과 통신. 연결 실패 시 예외를 던진다."""
+
+    def __init__(self, base_url=None):
+        import requests
+        self.base = base_url or f"http://{config.MAIN_PI_HOST}:{config.MAIN_PI_PORT}"
+        self._s = requests.Session()
+        self._s.trust_env = False            # 노트북의 프록시 설정이 내부망 요청을 가로채지 않게
+
+    def post(self, path, data):
+        r = self._s.post(self.base + path, json=data, timeout=config.HTTP_TIMEOUT)
+        r.raise_for_status()
+        return r.json()
+
+    def get(self, path):
+        r = self._s.get(self.base + path, timeout=config.HTTP_TIMEOUT)
+        r.raise_for_status()
+        return r.json()
+
+
+class EntryNode:
+    def __init__(self, hw, http=None, clock=time.time, sleep=time.sleep, ocr=read_plate,
+                 log=print):
+        self.hw, self.clock, self.sleep, self.ocr, self.log = hw, clock, sleep, ocr, log
+        self.http = http or HttpClient()
+        self.last_result = {"seq": 0}        # 마지막 입차 시도 결과 (SIM 콘솔/테스트용)
+        self._done = None                    # 마지막으로 처리한 촬영 요청 번호
+        self._next_sync = 0
+        self._sync_failed = False
+        hw.lcd1(*LCD_OFFLINE)
+        hw.lcd2(*allocator.LCD2_IDLE)
+
+    def tick(self, now=None):
+        now = self.clock() if now is None else now
+        if now >= self._next_sync:
+            self._sync(now)
+
+    def run(self, interval=0.05):
+        while True:
+            self.tick()
+            time.sleep(interval)
+
+    def _show(self, reply):
+        if reply.get("lcd1"):
+            self.hw.lcd1(*reply["lcd1"])
+        if reply.get("lcd2"):
+            self.hw.lcd2(*reply["lcd2"])
+
+    def _sync(self, now):
+        self._next_sync = now + config.SYNC_SEC
+        try:
+            reply = self.http.post("/api/entry/sync", {})
+        except Exception as e:          # noqa: BLE001 - 연결 거부, 시간 초과, 5xx 등
+            if not self._sync_failed:   # 같은 오류를 계속 찍지 않는다
+                self.log(f"[entry_pi] 파이 #1에 연결할 수 없음: {e}")
+                self.hw.lcd1(*LCD_OFFLINE)
+            self._sync_failed = True
+            return
+        self._sync_failed = False
+        self._show(reply)
+        seq = reply.get("capture")
+        if seq is not None and seq != self._done:
+            self._done = seq
+            self._capture_flow(seq)
+
+    def _capture_flow(self, seq):
+        plate = None
+        for _ in range(1 + config.OCR_RETRIES):       # 첫 촬영 + 재촬영
+            plate = self.ocr(self.hw.capture())
+            if plate:
+                break
+        if plate is None:
+            self.log("[entry_pi] 번호판 인식 실패 → 파이 #1에 알림")
+        # 인식에 실패해도 보내서 관리 화면에 알림이 뜨게 한다 (plate=None → 차단봉 안 열림)
+        reply = self._post_with_retry("/api/entry", {"plate": plate, "seq": seq})
+        if reply is None:
+            self.log(f"[entry_pi] 파이 #1 연결 실패 ({plate})")
+            self.hw.lcd2(*LCD_NO_SERVER)
+            reply = {"ok": False, "open": False, "reason": "no_connection"}
+        else:
+            self._show(reply)
+            if reply.get("ok"):
+                self.log(f"[entry_pi] {plate} 입차 → {reply.get('spot')} 안내")
+            else:
+                self.log(f"[entry_pi] {plate} 입차 거절: {reply.get('reason')}")
+        self.last_result = {"seq": self.last_result["seq"] + 1, "plate": plate, **reply}
+        self._next_sync = self.clock() + config.SYNC_SEC
+
+    def _post_with_retry(self, path, data):
+        for attempt in range(1 + config.HTTP_RETRIES):     # 첫 시도 + 3번 재시도
+            try:
+                return self.http.post(path, data)
+            except Exception as e:      # noqa: BLE001
+                self.log(f"[entry_pi] 요청 실패 {attempt + 1}/{1 + config.HTTP_RETRIES}: {e}")
+                if attempt < config.HTTP_RETRIES:
+                    self.sleep(config.HTTP_RETRY_WAIT)
+        return None
+
+
+def main():
+    hw = make_entry_hardware()
+    node = EntryNode(hw)
+    print(f"[entry_pi] {'SIM' if config.SIM else '실제'} 모드, 파이 #1 = {node.http.base}")
+    try:
+        node.run()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        hw.close()
+
+
+if __name__ == "__main__":
+    main()
