@@ -1,13 +1,16 @@
-"""파이 #2 (GrovePi) 입구 카메라·LCD 노드: 파이 #1이 시키면 찍어서 번호판을 보내고, LCD 2개를 띄운다.
+"""파이 #2 (GrovePi) 입구 카메라·LCD·차단봉 노드: 파이 #1이 시키면 찍어서 번호판을 보내고,
+LCD 2개를 띄우고, 차단봉 서보 2개(입구·출구)를 파이 #1이 정한 대로 열고 닫는다.
 
-입구 센서와 입구 차단봉은 파이 #1에 있다. 이 파이는 GPIO를 쓰지 않는다
-(LCD 2개는 GrovePi의 I2C 포트, 카메라는 CSI 포트).
+센서는 모두 파이 #1에 있다. 차단봉을 언제 열고 닫을지도 파이 #1이 정하고, 이 파이는 따르기만 한다.
+(LCD 2개는 GrovePi의 I2C 포트, 카메라는 CSI 포트, 서보 신호는 GrovePi가 덮지 않은 파이 핀)
 
 파이 #1과 주고받는 것 (HTTP, 같은 Wi-Fi, 이 파이가 먼저 묻는다)
   0.3초마다 POST /api/entry/sync {}
-  받음       {"capture": 촬영 요청 번호 또는 null, "lcd1", "lcd2"}
+  받음       {"capture": 촬영 요청 번호 또는 null, "lcd1", "lcd2", "gates": {"entry": 열기?, "exit": 열기?}}
   촬영 요청이 새로 오면 찍고 OCR → POST /api/entry {"plate": "12가3456" 또는 null, "seq": 요청 번호}
-  받음       {"ok", "reason", "spot", "open", "lcd1", "lcd2"}   (차단봉은 파이 #1이 연다)
+  받음       {"ok", "reason", "spot", "open", "lcd1", "lcd2", "gates"}
+  파이 #1과 GATE_OFFLINE_CLOSE_SEC초 넘게 연결이 끊기면 차단봉을 스스로 닫는다.
+  (번호판을 읽는 동안에는 묻지 않으므로, 그동안 온 출구 차단봉 명령은 읽기가 끝난 뒤 반영된다)
 
 실행:  MAIN_PI_HOST=<파이1 주소> python3 entry_pi.py
 """
@@ -51,6 +54,7 @@ class EntryNode:
         self._done = None                    # 마지막으로 처리한 촬영 요청 번호
         self._next_sync = 0
         self._sync_failed = False
+        self._last_ok = clock()             # 파이 #1과 마지막으로 연결된 시각
         hw.lcd1(*LCD_OFFLINE)
         hw.lcd2(*allocator.LCD2_IDLE)
 
@@ -69,6 +73,9 @@ class EntryNode:
             self.hw.lcd1(*reply["lcd1"])
         if reply.get("lcd2"):
             self.hw.lcd2(*reply["lcd2"])
+        gates = reply.get("gates")
+        if isinstance(gates, dict):
+            self.hw.set_gates(gates.get("entry", False), gates.get("exit", False))
 
     def _sync(self, now):
         self._next_sync = now + config.SYNC_SEC
@@ -79,8 +86,11 @@ class EntryNode:
                 self.log(f"[entry_pi] 파이 #1에 연결할 수 없음: {e}")
                 self.hw.lcd1(*LCD_OFFLINE)
             self._sync_failed = True
+            if now - self._last_ok >= config.GATE_OFFLINE_CLOSE_SEC:
+                self.hw.set_gates(False, False)      # 명령을 못 받는 동안 열린 채로 두지 않는다
             return
         self._sync_failed = False
+        self._last_ok = now
         self._show(reply)
         seq = reply.get("capture")
         if seq is not None and seq != self._done:
@@ -130,7 +140,7 @@ def main():
     except KeyboardInterrupt:
         pass
     finally:
-        hw.close()
+        hw.close()                                   # 차단봉을 닫고 카메라를 끈다
 
 
 if __name__ == "__main__":

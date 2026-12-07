@@ -1,15 +1,16 @@
 # 미니어처 주차장 관리 시스템
 
-라즈베리파이 3 두 대(파이 #1 센서·LED·차단봉·출구 카메라, 파이 #2 GrovePi + 입구 카메라·LCD)로 동작하는 주차장 모형용 소프트웨어.
+라즈베리파이 3 두 대(파이 #1 센서·LED·부저·출구 카메라, 파이 #2 GrovePi + 입구 카메라·LCD·차단봉 서보)로 동작하는 주차장 모형용 소프트웨어.
 부품이 없어도 노트북에서 SIM 모드로 전체 흐름을 시연·테스트할 수 있다.
 
 ```
-[파이 #1  main_pi.py + web.py]  센서 6개(칸 4·입구·출구), 2색 LED 4, 차단봉 2(180°·360° 서보), 부저, 출구 카메라
+[파이 #1  main_pi.py + web.py]  센서 6개(칸 4·입구·출구), 2색 LED 4, 부저, 출구 카메라, 차단봉 타이밍 결정
    입구 센서에 차 → 촬영 요청 ─┐
-                               │  파이 #2가 0.3초마다 POST /api/entry/sync → {capture, lcd1, lcd2}
+                               │  파이 #2가 0.3초마다 POST /api/entry/sync → {capture, lcd1, lcd2, gates}
 [파이 #2  entry_pi.py]  GrovePi │  요청이 있으면 입구 카메라로 찍고 OCR → POST /api/entry {plate, seq}
-   LCD1·LCD2(GrovePi I2C) ←────┘  파이 #1이 칸 배정 → 입구 차단봉 열기, LCD 문구 결정
-[파이 #1]  출구 센서 → 출구 카메라 OCR → 위치 사후 보정 + 요금 + DB → 출구 차단봉
+   LCD1·LCD2(GrovePi I2C) ←────┤  파이 #1이 칸 배정 → 입구 차단봉 '열기' 결정, LCD 문구 결정
+   차단봉 서보 2개 ←───────────┘  gates = {entry, exit}: 파이 #2가 그대로 서보를 열고 닫는다
+[파이 #1]  출구 센서 → 출구 카메라 OCR → 위치 사후 보정 + 요금 + DB → 출구 차단봉 '열기' 결정
 ```
 
 | 파일 | 역할 |
@@ -21,9 +22,9 @@
 | `plate_ocr.py` | 사진 → 번호판 (OpenCV + Tesseract kor) |
 | `hardware.py` | 센서·서보(180°/360°)·LED·LCD·부저·카메라, SIM/실제 구현(파이 #1 `MainHardware`, 파이 #2 `EntryHardware`), 차단기 타이밍 |
 | `db.py` | SQLite: 입출차 기록, 요금, 예약, 이벤트 로그 |
-| `main_pi.py` | 파이 #1 메인 루프(`Controller`): 센서·LED·차단봉 2개, 입구 촬영 요청, 출구 |
+| `main_pi.py` | 파이 #1 메인 루프(`Controller`): 센서·LED, 차단봉 2개를 언제 열고 닫을지, 입구 촬영 요청, 출구 |
 | `web.py` | Flask 관리 화면 + API |
-| `entry_pi.py` | 파이 #2 입구 카메라·LCD 노드 (GPIO 안 씀) |
+| `entry_pi.py` | 파이 #2 입구 카메라·LCD·차단봉 서보 노드 |
 | `sim_console.py` | SIM 모드 키보드 조작 도구 |
 | `tests/` | pytest, 테스트 번호판 이미지(`plates/`), 이미지 생성·정확도 스크립트 |
 
@@ -77,16 +78,13 @@ python3 tests/check_ocr_accuracy.py
 
 BCM 번호 기준. 바꾸려면 `config.py`만 수정한다.
 
-### 파이 #1 (센서·LED·차단봉) - T-Cobbler
+### 파이 #1 (센서·LED·부저) - T-Cobbler
 
 | 부품 | 부품 핀 | 파이 핀 |
 |---|---|---|
 | HW-006 적외선 센서 P1 / P2 / P3 / P4 | OUT | GPIO5 / GPIO6 / GPIO13 / GPIO19 |
 | HW-006 입구 센서 / 출구 센서 | OUT | GPIO4 / GPIO26 |
 | HW-006 공통 (6개) | VCC / GND | **3.3V** / GND |
-| 입구 차단봉: 180° 서보 (SG90) | 신호(주황) | GPIO18 |
-| 출구 차단봉: 360° 연속회전 서보 | 신호(주황) | GPIO21 |
-| 서보 2개 공통 | 전원(빨강) / GND(갈색) | 5V (재부팅되면 외부 5V) / GND (파이 GND와 공통) |
 | 2색 LED P1 (다리 3개) | 빨강 / 초록 | GPIO17 / GPIO27 |
 | 2색 LED P2 | 빨강 / 초록 | GPIO22 / GPIO23 |
 | 2색 LED P3 | 빨강 / 초록 | GPIO24 / GPIO25 |
@@ -100,23 +98,35 @@ LED 색: 초록 = 빈칸, 빨강 = 사용 중, 주황(빨강+초록) = 예약석
 주황은 빨강을 약하게(`LED_ORANGE_RED = 0.3`) + 초록을 켜서 만든다. 빨강처럼 보이면 값을 낮춘다.
 2색 LED는 다리 순서가 제품마다 달라서(보통 가운데가 공통) 코인 전지(CR2032)를 다리에 대 보고 먼저 어느 다리가 빨강인지 확인한다.
 
-서보 종류는 `ENTRY_SERVO_KIND` / `EXIT_SERVO_KIND`(`"angle"` = 180°, `"continuous"` = 360°)로 바꾼다.
-360° 서보는 각도를 못 잡아서 '`SERVO360_SPEED` 속도로 `SERVO360_OPEN_SEC`초 돌리고 멈춤'으로 연다.
-닫을 때는 반대로 같은 시간 돈다. `python3 hardware.py --gates`로 열고 닫으며 차단봉이 딱 90° 움직이게 시간을 맞추고,
-반대로 돌면 `SERVO360_DIRECTION = -1`. 돌린 시간으로 위치를 추정하므로 여러 번 쓰면 조금씩 틀어질 수 있다(손으로 맞춰 주면 됨).
+### 파이 #2 (GrovePi) - 입구 카메라 + LCD 2개 + 차단봉 서보 2개
 
-### 파이 #2 (GrovePi) - 입구 카메라 + LCD 2개
-
-GrovePi가 GPIO 헤더를 덮고 있어서 GPIO 핀은 쓰지 않는다. LCD는 GrovePi의 **I2C 포트**에 꽂는다
-(GrovePi의 I2C 포트는 파이 I2C 1번 버스와 바로 이어져 있어서 코드는 그대로다. GrovePi 자체는 0x04).
+LCD는 GrovePi의 **I2C 포트**에 꽂는다(GrovePi의 I2C 포트는 파이 I2C 1번 버스와 바로 이어져 있어서 코드는 그대로다. GrovePi 자체는 0x04).
+서보는 GrovePi에 꽂지 않는다(GrovePi 펌웨어에는 서보 기능이 없다). GrovePi는 파이 앞쪽 26핀(1~26번)만 덮고
+그 핀을 위로 다시 올려 주므로, **전원은 GrovePi 위로 올라온 핀**, **신호는 GrovePi가 덮지 않은 파이 핀(27~40번)**에 암 점퍼로 꽂는다.
+핀 번호는 물리 번호(헤더 1~40번)이고, 1번은 SD카드 쪽 끝 안쪽 줄이다.
 
 | 부품 | 연결 |
 |---|---|
 | LCD1 (0x27, 빈자리 수) | GrovePi I2C 포트 1 ← 그로브-암 점퍼 변환 케이블 (검정 GND, 빨강 VCC, 흰색 SDA, 노랑 SCL) |
 | LCD2 (0x26, 안내 칸) | GrovePi I2C 포트 2 ← 같은 케이블 |
+| 입구 차단봉: 180° 서보 (SG90) 신호(주황) | **32번 핀 = GPIO12** (파이 쪽 노출 핀) |
+| 출구 차단봉: 360° 연속회전 서보 신호(주황) | **33번 핀 = GPIO13** (파이 쪽 노출 핀) |
+| 서보 2개 전원(빨강) | **2번 또는 4번 핀 = 5V** (GrovePi 위로 올라온 핀) |
+| 서보 2개 GND(갈색) | **6번 핀 = GND** (GrovePi 위) 또는 34·39번 핀 (파이 쪽) |
 | Pi Camera V2.1 (입구) | CSI 포트 (GrovePi를 꽂은 채로 리본 케이블을 넣는다) |
 
-LCD 문구와 촬영 시점은 파이 #1이 정하고, 파이 #2는 0.3초마다 물어봐서 찍고 띄우기만 한다.
+GrovePi가 쓰는 핀(3·5번 I2C, 8·10번 시리얼, 19·21·23·24·26번 SPI)에는 아무것도 꽂지 않는다.
+
+서보 종류는 `ENTRY_SERVO_KIND` / `EXIT_SERVO_KIND`(`"angle"` = 180°, `"continuous"` = 360°)로 바꾼다.
+360° 서보는 각도를 못 잡아서 '`SERVO360_SPEED` 속도로 `SERVO360_OPEN_SEC`초 돌리고 멈춤'으로 연다.
+닫을 때는 반대로 같은 시간 돈다. 파이 #2에서 `python3 hardware.py --gates`로 열고 닫으며 차단봉이 딱 90° 움직이게 시간을 맞추고,
+반대로 돌면 `SERVO360_DIRECTION = -1`. 돌린 시간으로 위치를 추정하므로 여러 번 쓰면 조금씩 틀어질 수 있다(손으로 맞춰 주면 됨).
+360° 서보는 켤 때 닫혀 있다고 보므로 `entry_pi.py`를 켜기 전에 팔을 닫힌 자리에 맞춰 둔다.
+
+LCD 문구, 촬영 시점, 차단봉을 열고 닫을 시점은 모두 파이 #1이 정한다(센서가 파이 #1에 있으므로).
+파이 #2는 0.3초마다 물어봐서 찍고, 띄우고, 서보를 그 상태로 맞추기만 한다(최대 0.3초 늦게 움직인다).
+번호판을 읽는 동안(1~3초)에는 묻지 않으므로 그사이 온 출구 차단봉 명령은 읽기가 끝난 뒤 반영된다.
+파이 #1과 `GATE_OFFLINE_CLOSE_SEC`(15초) 넘게 연결이 끊기면 파이 #2가 차단봉을 스스로 닫는다.
 파이 #1과 연결이 끊기면 LCD1에 `CONNECTING...`이 뜨고, 입구 차가 `CAPTURE_TIMEOUT_SEC`(10초) 동안 기다리면
 파이 #1이 관리 화면에 "입구 카메라 응답 없음"을 띄운다(번호판을 직접 입력하면 차단봉이 열림).
 
@@ -128,7 +138,7 @@ LCD 문구와 촬영 시점은 파이 #1이 정하고, 파이 #2는 0.3초마다
   VL6180X 거리 센서로 바꾸면 `SENSOR_TYPE = "distance"`로 이 기능이 켜진다(배선: XSHUT을 위 OUT 자리에, SDA/SCL은 파이 #1의 SDA1·SCL1,
   `pip install adafruit-circuitpython-vl6180x smbus2`). SIM에서는 `block P2 3`으로 미리 볼 수 있다.
 - 감지 확인: 파이 #1에서 `python3 hardware.py --sensors` (센서 6개, 적외선 센서는 감지되면 20, 아니면 없음으로 표시)
-- 서보 전원을 파이 5V 핀에서 직접 뽑으면 움직일 때 파이가 재부팅될 수 있다. 외부 5V + GND 공통.
+- 서보 2개와 GrovePi가 파이 #2의 5V를 같이 쓴다. 파이 #2 어댑터는 5V 3A. 서보가 움직일 때 파이 #2가 재부팅되거나 LCD가 깜빡이면 서보 전원만 외부 5V로 옮기고 GND를 파이 #2와 묶는다.
 - LCD 두 개의 주소가 같으면 안 된다. 한쪽 I2C 백팩의 A0 점퍼를 납땜하면 0x27 → 0x26이 된다.
 - LCD 백팩은 SDA/SCL을 5V로 풀업한다. 대부분 그대로 동작하지만 원칙적으로는 레벨 시프터를 권장한다.
 
@@ -187,13 +197,13 @@ curl http://<파이1 주소>:5000/api/status
 
 ## 5. 파이에서 실행
 
-파이 #1 (센서·LED·차단봉, 웹):
+파이 #1 (센서·LED·부저·출구 카메라, 웹):
 
 ```bash
 cd parking && ~/parking-venv/bin/python main_pi.py
 ```
 
-파이 #2 (GrovePi, 입구 카메라·LCD):
+파이 #2 (GrovePi, 입구 카메라·LCD·차단봉 서보):
 
 ```bash
 cd parking && MAIN_PI_HOST=<파이1 주소> ~/parking-venv/bin/python entry_pi.py
@@ -202,8 +212,8 @@ cd parking && MAIN_PI_HOST=<파이1 주소> ~/parking-venv/bin/python entry_pi.p
 관리 화면은 같은 핫스팟에 연결된 휴대폰에서 `http://<파이1 주소>:5000`.
 파이에서도 `PARKING_SIM=1`을 주면 SIM으로 돈다(부품 연결 전 네트워크만 확인할 때 유용).
 
-API: `GET /api/status`, `POST /api/entry/sync {}` → `{"capture", "lcd1", "lcd2"}`,
-`POST /api/entry {"plate", "seq"}` → `{"ok", "reason", "spot", "open", "lcd1", "lcd2"}`,
+API: `GET /api/status`, `POST /api/entry/sync {}` → `{"capture", "lcd1", "lcd2", "gates": {"entry", "exit"}}`,
+`POST /api/entry {"plate", "seq"}` → `{"ok", "reason", "spot", "open", "lcd1", "lcd2", "gates"}`,
 `POST /api/reserve {"plate", "action": "add"|"remove"}`, 그 밖은 `web.py` 맨 위 설명 참고.
 
 ## 6. 실제 파이 체크리스트 (노트북에서 확인할 수 없는 부분)
@@ -214,7 +224,7 @@ API: `GET /api/status`, `POST /api/entry/sync {}` → `{"capture", "lcd1", "lcd2
 - [ ] LCD1/LCD2에 글자가 보인다 (안 보이면 백팩의 가변저항으로 명암 조절)
 - [ ] `python3 hardware.py --sensors`로 센서마다 차를 올렸을 때만 감지되는지 확인 (반대면 `SENSOR_ACTIVE_LOW` 반전, 차 밑이 검으면 흰 테이프)
 - [ ] 칸 센서 4개: 차를 올리면 관리 화면의 해당 칸이 빨강이 되고 그 칸 LED가 초록 → 빨강이 된다
-- [ ] `python3 hardware.py --gates`: 입구(180°)는 `SERVO_CLOSED_ANGLE` / `SERVO_OPEN_ANGLE`, 출구(360°)는 `SERVO360_OPEN_SEC` / `SERVO360_DIRECTION`이 차단봉 90°와 맞는다
+- [ ] 파이 #2에서 `python3 hardware.py --gates`: 입구(180°)는 `SERVO_CLOSED_ANGLE` / `SERVO_OPEN_ANGLE`, 출구(360°)는 `SERVO360_OPEN_SEC` / `SERVO360_DIRECTION`이 차단봉 90°와 맞는다
 - [ ] LED: 빈칸 초록, 사용 중 빨강, 예약석 대기 주황, 무단 주차 빨강 깜빡임 (빨강/초록이 반대면 `PIN_LEDS` 쌍 순서를 바꾼다, 아예 안 켜지면 `LED_COMMON_ANODE`)
 - [ ] (부저를 달았다면) 능동형인지 (수동형이면 `hardware.py`에서 `TonalBuzzer`로 교체)
 - [ ] 카메라: `rpicam-still -o test.jpg`로 번호판이 선명한지 (V2.1은 근접 초점이 안 맞을 수 있어 렌즈를 돌려 조정)
@@ -230,6 +240,7 @@ API: `GET /api/status`, `POST /api/entry/sync {}` → `{"capture", "lcd1", "lcd2
 | 360° 서보가 멈추지 않고 계속 돈다 | 신호를 끊으면 멈추는데 계속 돌면 서보 옆 중심 조절 나사를 돌려 맞춘다 |
 | 서보가 가만히 있어도 떤다 | `pigpiod`가 꺼져 있으면 소프트웨어 PWM으로 동작한다 → `sudo systemctl enable --now pigpiod`. 전원 부족이면 외부 5V 사용. 코드는 이동 0.6초 뒤 신호를 끊는다 |
 | 서보가 움직일 때 파이가 재부팅된다 | 서보 전원을 파이에서 뽑은 경우. 외부 5V + GND 공통 |
+| 차단봉이 전혀 안 움직인다 | 파이 #2의 `entry_pi.py`가 실행 중인지(관리 화면에 파이 #2 연결 끊김 경고), 신호선이 32·33번 핀인지, 서보 전원이 2·4번(5V)·6번(GND)인지 |
 | 차를 올려도 감지가 안 된다 | 센서가 바닥보다 깊이 박혔거나 차 밑면이 검다 → 센서 면을 바닥 높이로, 차 밑에 흰 테이프. 3.3V 연결 확인 |
 | 빈칸인데 차가 있다고 나온다 / 반대로 나온다 | `SENSOR_ACTIVE_LOW` 반전. 홈 벽이나 흰 바닥 반사면 센서 앞 홈 안쪽을 검게 칠한다 |
 | 센서 값이 깜빡거린다 | 주변 조명(햇빛·백열등)의 적외선 간섭 → 가림막. `DEBOUNCE_SEC`을 늘린다 |

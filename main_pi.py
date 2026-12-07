@@ -1,8 +1,9 @@
-"""파이 #1 메인: 적외선 센서 6개(칸 4·입구·출구), 2색 LED, 차단봉 2개, 부저, 출구 카메라, DB, 웹 관리 화면.
-입구 카메라와 LCD 2개는 파이 #2(GrovePi, entry_pi.py)에 있다.
+"""파이 #1 메인: 적외선 센서 6개(칸 4·입구·출구), 2색 LED, 부저, 출구 카메라, DB, 웹 관리 화면.
+입구 카메라, LCD 2개, 차단봉 서보 2개는 파이 #2(GrovePi, entry_pi.py)에 있다.
   입구 센서에 차가 오면 촬영 요청(self.capture)을 걸어 두고, 파이 #2가 0.3초마다 물어보다가
-  찍어서 번호판을 보내면(/api/entry) 여기서 칸을 정하고 입구 차단봉을 연다.
-  LCD 문구(self.lcd)도 여기서 정하고 파이 #2가 같은 요청으로 가져간다.
+  찍어서 번호판을 보내면(/api/entry) 여기서 칸을 정하고 입구 차단봉을 '열라'고 정한다.
+  차단봉을 열고 닫는 시점(Gate)과 LCD 문구(self.lcd)는 여기서 정하고,
+  파이 #2가 같은 요청으로 가져가서 서보와 LCD에 반영한다.
 
 실행:  python3 main_pi.py     (웹 관리 화면도 함께 뜬다. SIM 시연은 sim_console.py)
 """
@@ -200,7 +201,7 @@ class Controller:
     def lcd_lines(self):
         return {"lcd1": list(self.lcd[1]), "lcd2": list(self.lcd[2])}
 
-    # ── 입차 (센서·차단봉은 여기, 카메라·LCD는 파이 #2) ──────────────
+    # ── 입차 (센서와 차단봉 타이밍은 여기, 카메라·LCD·서보는 파이 #2) ──────
     def _on_entry_sensor(self, car, now):
         if car:
             if self.entry_gate.is_open:
@@ -229,7 +230,8 @@ class Controller:
         plate = normalize(plate)
         with self.lock:
             if self.capture is None or (seq is not None and seq != self.capture["seq"]):
-                return {"ok": False, "reason": "stale", "open": False, **self.lcd_lines()}
+                return {"ok": False, "reason": "stale", "open": False, **self.lcd_lines(),
+                        "gates": self.gate_commands()}
             self.capture = None
             if plate is None:
                 self.pending_entry = True
@@ -238,15 +240,20 @@ class Controller:
                 r = self._entry_result(False, "ocr_fail")
             else:
                 r = self.admit(plate, now)
-            return {**r, "open": r["ok"], **self.lcd_lines()}
+            return {**r, "open": r["ok"], **self.lcd_lines(), "gates": self.gate_commands()}
+
+    def gate_commands(self):
+        """파이 #2의 서보가 따라야 할 차단봉 상태 (True = 열기)"""
+        return {"entry": self.entry_gate.is_open, "exit": self.gate.is_open}
 
     def entry_sync(self, now=None):
-        """파이 #2가 0.3초마다: 찍어야 할 촬영 요청(capture)과 LCD 문구를 받아 간다"""
+        """파이 #2가 0.3초마다: 찍어야 할 촬영 요청(capture), LCD 문구, 차단봉 상태(gates)를 받아 간다"""
         now = self.clock() if now is None else now
         with self.lock:
             self.camera_seen = now
             self._refresh_outputs(now)
-            return {"capture": self.capture["seq"] if self.capture else None, **self.lcd_lines()}
+            return {"capture": self.capture["seq"] if self.capture else None, **self.lcd_lines(),
+                    "gates": self.gate_commands()}
 
     def entry_online(self, now=None):
         now = self.clock() if now is None else now

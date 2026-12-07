@@ -141,3 +141,42 @@ def test_앞차가_지나가고_닫히기_전에_온_다음_차도_찍는다():
     assert w.hw.entry_is_open
     arrive(w, "34나5678")
     assert w.node.last_result["plate"] == "34나5678" and w.node.last_result["spot"] == "P2"
+
+
+def test_차단봉_서보는_파이2가_파이1_명령을_따라_움직인다():
+    w = World()
+    arrive(w, "12가3456")
+    assert w.hw.entry_is_open                             # 파이 #1이 열라고 정함
+    assert w.ehw.entry_gate_open and not w.ehw.exit_gate_open   # 번호판 응답으로 바로 열림
+    w.hw.entry_state = False
+    w.run(config.GATE_CLOSE_DELAY + 0.5)
+    assert not w.hw.entry_is_open and not w.ehw.entry_gate_open   # 다음 동기화에서 닫힘
+    w.park("P1"); w.leave("P1")
+    w.hw.camera_source, w.hw.gate_state = "12가3456", True
+    w.settle()                                            # 출구 OCR → 출구 차단봉 열기 명령
+    w.run(config.SYNC_SEC + 0.1)
+    assert w.ehw.exit_gate_open and not w.ehw.entry_gate_open
+    w.hw.gate_state = False
+    w.run(config.GATE_CLOSE_DELAY + 0.5)
+    assert not w.ehw.exit_gate_open
+
+
+def test_관리_화면에서_연_차단봉도_파이2가_연다():
+    w = World()
+    w.c.open_exit_gate()
+    w.run(config.SYNC_SEC + 0.1)
+    assert w.ehw.exit_gate_open
+    w.run(config.GATE_TIMEOUT + 1)
+    assert not w.ehw.exit_gate_open
+
+
+def test_파이1과_끊기면_파이2가_차단봉을_스스로_닫는다():
+    w = World()
+    w.c.open_entry_gate()
+    w.run(config.SYNC_SEC + 0.1)
+    assert w.ehw.entry_gate_open
+    w.http.fail = 10 ** 6
+    w.run(config.GATE_OFFLINE_CLOSE_SEC - 2)
+    assert w.ehw.entry_gate_open                          # 잠깐 끊긴 동안은 그대로
+    w.run(3)
+    assert not w.ehw.entry_gate_open
