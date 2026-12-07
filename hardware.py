@@ -5,14 +5,15 @@ make_main_hardware() / make_entry_hardware()가 config.SIM에 따라
 실제 모드 라이브러리(gpiozero, RPLCD, picamera2)는 Real* 클래스 안에서만
 import하므로 노트북(SIM)에서는 설치할 필요가 없다.
 
-파이 #1 (센서·LED·부저):  read_spot(칸) set_led(칸, 색) beep(횟수)
+파이 #1 (센서·LED):  read_spot(칸) set_led(칸, 색) beep(횟수)
                     read_entry() entry_open() entry_close()  = 입구 센서, 입구 차단봉 열기/닫기 명령
                     read_gate()  gate_open()  gate_close()   = 출구 센서, 출구 차단봉 열기/닫기 명령
                     capture() = 출구 카메라, close()
-    *_open/*_close는 '열어야 한다/닫아야 한다'는 명령만 기록한다. 실제 서보는 파이 #2에 있고,
-    파이 #2가 0.3초마다 이 명령을 받아 간다(main_pi.Controller.entry_sync의 "gates").
-파이 #2 (GrovePi, 입구 카메라·LCD·차단봉 서보):  lcd1(줄1, 줄2) lcd2(줄1, 줄2)
-                    set_gates(입구 열기?, 출구 열기?)  capture()=입구 카메라 close()
+    *_open/*_close는 '열어야 한다/닫아야 한다'는 명령만, beep은 '울려야 한다'는 요청만 기록한다.
+    실제 서보와 부저는 파이 #2에 있고, 파이 #2가 0.3초마다 받아 간다
+    (main_pi.Controller.entry_sync의 "gates"와 "beeps", take_beeps()).
+파이 #2 (GrovePi, 입구 카메라·LCD·차단봉 서보·부저):  lcd1(줄1, 줄2) lcd2(줄1, 줄2)
+                    set_gates(입구 열기?, 출구 열기?)  beep(횟수)  capture()=입구 카메라 close()
 """
 import os
 import threading
@@ -63,6 +64,28 @@ class Gate:
             self.close()
 
 
+# ══ 부저 요청 (파이 #1 → 파이 #2) ═══════════════════════════════
+class _BeepQueue:
+    """파이 #1이 울려 달라고 한 횟수를 모아 두었다가 파이 #2가 가져간다.
+    파이 #2가 오래 끊겨 있다가 붙어도 지난 소리를 한꺼번에 울리지 않게 STALE_SEC보다 오래된 요청은 버린다."""
+    STALE_SEC = 3.0
+
+    def __init__(self):
+        import time
+        self._now, self._items, self._lock = time.monotonic, [], threading.Lock()
+
+    def add(self, times):
+        with self._lock:
+            self._items.append((self._now(), times))
+
+    def take(self):
+        with self._lock:
+            now = self._now()
+            out = [n for t, n in self._items if now - t <= self.STALE_SEC]
+            self._items = []
+            return out
+
+
 # ══ 센서 거리 판정 ═══════════════════════════════════════
 CAR, EMPTY, ERROR = "car", "empty", "error"
 SIM_CAR_MM = 20                          # SIM: 차가 있을 때 센서가 재는 거리
@@ -110,7 +133,8 @@ class SimMainHardware(_SimBase):
         self.spot_state = {s: False for s in config.SPOTS}   # 칸 센서: 차가 있는가
         self.spot_mm = {}                                     # 칸 → 거리(mm). 정하면 spot_state 대신 사용
         self.leds = {s: "off" for s in config.SPOTS}
-        self.beeps = []
+        self.beeps = []                  # 부저 요청 기록 (실제 소리는 파이 #2 SimEntryHardware.beeps)
+        self._beep_queue = _BeepQueue()
         # 출구 (gate_*) / 입구 (entry_*): 센서에 차가 있는가, 정하면 그 거리(mm)를 잰 것으로,
         # 차단봉 명령(열어야 하는가). 실제 서보는 파이 #2(SimEntryHardware.entry_gate_open 등)가 따라 움직인다
         self.gate_state, self.gate_mm, self.gate_is_open = False, None, False
@@ -165,7 +189,11 @@ class SimMainHardware(_SimBase):
 
     def beep(self, times=1):
         self.beeps.append(times)
-        self._say(f"부저 {times}회")
+        self._beep_queue.add(times)
+        self._say(f"부저 {times}회 요청")
+
+    def take_beeps(self):
+        return self._beep_queue.take()
 
 
 
@@ -174,6 +202,11 @@ class SimEntryHardware(_SimBase):
         super().__init__("파이2", verbose)
         self.lcd = {1: ("", ""), 2: ("", "")}
         self.entry_gate_open = self.exit_gate_open = False     # 이 파이에 달린 서보의 실제 상태
+        self.beeps = []                                        # 실제로 울린 부저 (횟수)
+
+    def beep(self, times=1):
+        self.beeps.append(times)
+        self._say(f"부저 {times}회")
 
     def set_gates(self, entry, exit_):
         for name, attr, want in (("입구", "entry_gate_open", entry), ("출구", "exit_gate_open", exit_)):
@@ -366,6 +399,50 @@ class _RealLCD:
             print(f"[hardware] LCD 쓰기 실패: {e}")
 
 
+class _GroveBuzzer:
+    """GrovePi D 포트에 꽂은 Grove 부저 모듈.
+    GrovePi(I2C 0x04)에 '디지털 출력' 명령을 보낸다 (공식 grovepi.py와 같은 프로토콜:
+    명령 바이트 뒤에 [포트, 값, 0]. 5 = 핀 모드, 2 = 디지털 쓰기).
+    GrovePi 라이브러리를 설치하지 않아도 되게 smbus2로 직접 보낸다."""
+    ADDR, PIN_MODE, DIGITAL_WRITE = 0x04, 5, 2
+
+    def __init__(self, port):
+        from smbus2 import SMBus
+        self._bus, self._port, self._lock = SMBus(config.I2C_PORT), port, threading.Lock()
+        self._send(self.PIN_MODE, 1)          # 출력
+        self._send(self.DIGITAL_WRITE, 0)
+
+    def _send(self, cmd, value):
+        import time
+        for _ in range(3):
+            try:
+                self._bus.write_i2c_block_data(self.ADDR, cmd, [self._port, value, 0])
+                time.sleep(0.005)
+                try:
+                    self._bus.read_byte(self.ADDR)   # GrovePi가 돌려주는 확인 바이트를 비운다
+                except OSError:
+                    pass
+                return
+            except OSError:
+                time.sleep(0.005)
+
+    def beep(self, times):
+        import time
+
+        def run():
+            with self._lock:                  # 겹쳐 오면 차례로 울린다
+                for _ in range(times):
+                    self._send(self.DIGITAL_WRITE, 1)
+                    time.sleep(0.12)
+                    self._send(self.DIGITAL_WRITE, 0)
+                    time.sleep(0.12)
+        threading.Thread(target=run, daemon=True).start()
+
+    def close(self):
+        self._send(self.DIGITAL_WRITE, 0)
+        self._bus.close()
+
+
 class _RealCamera:
     def __init__(self):
         from picamera2 import Picamera2
@@ -428,8 +505,8 @@ class _RealLeds:
 
 
 class RealMainHardware:
-    """파이 #1: 칸 센서 4 + 입구 센서 + 출구 센서, 2색 LED 4, 부저, 출구 카메라.
-    차단봉 서보는 파이 #2에 있어서 entry_*/gate_*는 명령만 기록한다(파이 #2가 받아 간다)."""
+    """파이 #1: 칸 센서 4 + 입구 센서 + 출구 센서, 2색 LED 4, 출구 카메라.
+    차단봉 서보와 부저는 파이 #2에 있어서 entry_*/gate_*/beep은 요청만 기록한다(파이 #2가 받아 간다)."""
 
     def __init__(self):
         sensors = _make_sensors({**config.PIN_SPOT_SENSORS, "entry": config.PIN_ENTRY_SENSOR,
@@ -438,10 +515,7 @@ class RealMainHardware:
         self._entry_sensor, self._exit_sensor = sensors["entry"], sensors["exit"]
         self.entry_is_open = self.gate_is_open = False    # 파이 #2에 보낼 차단봉 명령
         self._leds = _RealLeds(config.PIN_LEDS)
-        self._buzzer = None
-        if config.PIN_BUZZER is not None:
-            from gpiozero import Buzzer
-            self._buzzer = Buzzer(config.PIN_BUZZER)   # 능동 부저 기준. 안 달았으면 config에서 None
+        self._beep_queue = _BeepQueue()
         self._camera = _RealCamera()
 
     def read_spot_mm(self, spot):
@@ -478,8 +552,10 @@ class RealMainHardware:
         self._leds.set(spot, color)
 
     def beep(self, times=1):
-        if self._buzzer:
-            self._buzzer.beep(on_time=0.12, off_time=0.12, n=times, background=True)
+        self._beep_queue.add(times)
+
+    def take_beeps(self):
+        return self._beep_queue.take()
 
     def capture(self):
         return self._camera.capture()
@@ -489,7 +565,7 @@ class RealMainHardware:
 
 
 class RealEntryHardware:
-    """파이 #2 (GrovePi): LCD 2개(GrovePi I2C 포트) + 입구 카메라 + 차단봉 서보 2개.
+    """파이 #2 (GrovePi): LCD 2개(GrovePi I2C 포트) + 입구 카메라 + 차단봉 서보 2개 + Grove 부저(D 포트).
     서보 신호는 GrovePi가 덮지 않은 파이 핀(config.PIN_ENTRY_SERVO / PIN_EXIT_SERVO)에 꽂는다."""
 
     def __init__(self, camera=True):
@@ -497,7 +573,17 @@ class RealEntryHardware:
         self._entry_servo = _RealGateServo(config.PIN_ENTRY_SERVO, config.ENTRY_SERVO_KIND)
         self._exit_servo = _RealGateServo(config.PIN_EXIT_SERVO, config.EXIT_SERVO_KIND)
         self.entry_gate_open = self.exit_gate_open = False   # 켤 때는 닫힌 상태로 본다
+        self._buzzer = None
+        if config.BUZZER_GROVE_PORT is not None:
+            try:
+                self._buzzer = _GroveBuzzer(config.BUZZER_GROVE_PORT)
+            except Exception as e:      # noqa: BLE001 - 부저가 없어도 나머지는 동작하게
+                print(f"[hardware] Grove 부저 초기화 실패: {e} ('i2cdetect -y 1'에 0x04가 보이는지 확인)")
         self._camera = _RealCamera() if camera else None
+
+    def beep(self, times=1):
+        if self._buzzer:
+            self._buzzer.beep(times)
 
     def set_gates(self, entry, exit_):
         for servo, attr, want in ((self._entry_servo, "entry_gate_open", entry),
@@ -521,6 +607,8 @@ class RealEntryHardware:
 
     def close(self):
         self.set_gates(False, False)
+        if self._buzzer:
+            self._buzzer.close()
         if self._camera:
             self._camera.close()
 
@@ -538,6 +626,7 @@ def make_entry_hardware(sim=None, verbose=True):
 if __name__ == "__main__":
     # 파이 #1에서: python3 hardware.py --sensors  → 센서 6개를 0.5초마다 찍는다
     # 파이 #2에서: python3 hardware.py --gates    → 입구·출구 차단봉을 열고 닫아 본다 (각도·360° 시간 맞추기)
+    #              python3 hardware.py --beep     → Grove 부저를 1번, 2번, 3번 울려 본다
     import sys
     import time
     if "--sensors" in sys.argv:
@@ -557,6 +646,12 @@ if __name__ == "__main__":
             print(f"{name} 차단봉 열기"); hw.set_gates(*args); time.sleep(2)
             print(f"{name} 차단봉 닫기"); hw.set_gates(False, False); time.sleep(2)
         hw.close()
+    elif "--beep" in sys.argv:
+        hw = RealEntryHardware(camera=False) if not config.SIM else SimEntryHardware()
+        for n in (1, 2, 3):
+            print(f"부저 {n}번"); hw.beep(n); time.sleep(1.5)
+        hw.close()
     else:
         print("사용법 (파이 #1): python3 hardware.py --sensors   센서 6개 확인\n"
-              "       (파이 #2): python3 hardware.py --gates     차단봉 2개 열고 닫기")
+              "       (파이 #2): python3 hardware.py --gates     차단봉 2개 열고 닫기\n"
+              "                  python3 hardware.py --beep      Grove 부저 울리기")

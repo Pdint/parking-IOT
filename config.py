@@ -29,8 +29,8 @@ GENERAL_SPOTS = ["P1", "P2", "P3"]        # 배정 순서 (가운데 2x2 배치:
 RESERVED_SPOT = "P4"                      # 13인승 대형차 전용 예약석
 SPOTS = GENERAL_SPOTS + [RESERVED_SPOT]
 
-# ── 파이 #1 핀 (BCM 번호) : 적외선 센서 6 + 2색 LED 4 + 부저 + 출구 카메라 ──
-# 차단봉 서보 2개는 파이 #2에 있다 (아래 파이 #2 절). 파이 #1은 열고 닫을지만 정해서 보낸다.
+# ── 파이 #1 핀 (BCM 번호) : 적외선 센서 6 + 2색 LED 4 + 출구 카메라 ──
+# 차단봉 서보 2개와 부저는 파이 #2에 있다 (아래 파이 #2 절). 파이 #1은 열고 닫을지·울릴지만 정해서 보낸다.
 PIN_SPOT_SENSORS = {"P1": 5, "P2": 6, "P3": 13, "P4": 19}
 PIN_ENTRY_SENSOR = 4
 PIN_EXIT_SENSOR = 26
@@ -43,9 +43,8 @@ LED_COMMON_ANODE = False
 # 주황일 때 빨강 밝기(0~1). 저항을 공통 다리에 1개만 달면 빨강이 세게 보여서 낮춰 둔다.
 # 주황이 빨강처럼 보이면 더 낮추고, 노랑/초록처럼 보이면 올린다
 LED_ORANGE_RED = 0.3
-PIN_BUZZER = 20                           # 선택: 부저를 안 달면 그냥 두면 된다
 
-# ── 파이 #2 (GrovePi) : LCD 2 (GrovePi I2C 포트) + 입구 카메라 + 차단봉 서보 2 ──
+# ── 파이 #2 (GrovePi) : LCD 2 (GrovePi I2C 포트) + 입구 카메라 + 차단봉 서보 2 + Grove 부저 ──
 # 서보 신호는 GrovePi가 덮지 않고 남은 파이 핀(27~40번)에, 전원은 GrovePi 위로 올라온 핀에 꽂는다
 #   전원 5V = 2번 또는 4번 핀(GrovePi 위), GND = 6번 핀(GrovePi 위) 또는 34·39번 핀(파이 쪽)
 # GrovePi가 쓰는 핀(3·5번 I2C, 8·10번 시리얼, 19·21·23·24·26번 SPI)은 피한다
@@ -54,6 +53,8 @@ PIN_EXIT_SERVO = 13                       # 33번 핀 (파이 쪽 노출 핀)
 # 서보 종류: "angle" = 180° 서보(SG90, 각도로 열고 닫음) / "continuous" = 360° 연속회전 서보(시간으로)
 ENTRY_SERVO_KIND = "angle"
 EXIT_SERVO_KIND = "continuous"
+# Grove 부저 모듈은 GrovePi의 D 포트에 Grove 케이블로 꽂는다. 8 = D8 포트. 안 달면 None
+BUZZER_GROVE_PORT = 8
 # 파이 #1과 이 시간 넘게 연결이 끊기면 파이 #2가 차단봉을 스스로 닫는다(초)
 GATE_OFFLINE_CLOSE_SEC = 15.0
 I2C_PORT = 1                              # GrovePi의 I2C 포트 = 파이 I2C 1번 버스 (GrovePi 자체는 0x04)

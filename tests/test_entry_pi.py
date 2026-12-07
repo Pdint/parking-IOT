@@ -180,3 +180,25 @@ def test_파이1과_끊기면_파이2가_차단봉을_스스로_닫는다():
     assert w.ehw.entry_gate_open                          # 잠깐 끊긴 동안은 그대로
     w.run(3)
     assert not w.ehw.entry_gate_open
+
+
+def test_부저는_파이2가_파이1_요청대로_울린다():
+    w = World()
+    arrive(w, "12가3456")                                 # 입차 성공 → 1번
+    assert w.hw.beeps == [1] and w.ehw.beeps == [1]
+    w.hw.entry_state = False
+    w.run(config.GATE_CLOSE_DELAY + 0.5)
+    w.park("P1"); w.leave("P1")
+    w.hw.camera_source, w.hw.gate_state = "12가3456", True
+    w.settle()                                            # 출차 → 2번
+    w.run(config.SYNC_SEC + 0.1)
+    assert w.ehw.beeps == [1, 2]
+    w.run(1)
+    assert w.ehw.beeps == [1, 2]                          # 한 번 가져간 요청은 다시 울리지 않는다
+
+
+def test_예약석_무단_주차는_파이2_부저_3번():
+    w = World()
+    w.park("P4")
+    w.run(config.SYNC_SEC + 0.1)
+    assert w.c.violation and w.ehw.beeps == [3]

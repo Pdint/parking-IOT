@@ -1,15 +1,15 @@
 # 미니어처 주차장 관리 시스템
 
-라즈베리파이 3 두 대(파이 #1 센서·LED·부저·출구 카메라, 파이 #2 GrovePi + 입구 카메라·LCD·차단봉 서보)로 동작하는 주차장 모형용 소프트웨어.
+라즈베리파이 3 두 대(파이 #1 센서·LED·출구 카메라, 파이 #2 GrovePi + 입구 카메라·LCD·차단봉 서보·부저)로 동작하는 주차장 모형용 소프트웨어.
 부품이 없어도 노트북에서 SIM 모드로 전체 흐름을 시연·테스트할 수 있다.
 
 ```
-[파이 #1  main_pi.py + web.py]  센서 6개(칸 4·입구·출구), 2색 LED 4, 부저, 출구 카메라, 차단봉 타이밍 결정
+[파이 #1  main_pi.py + web.py]  센서 6개(칸 4·입구·출구), 2색 LED 4, 출구 카메라, 차단봉·부저 시점 결정
    입구 센서에 차 → 촬영 요청 ─┐
-                               │  파이 #2가 0.3초마다 POST /api/entry/sync → {capture, lcd1, lcd2, gates}
+                               │  파이 #2가 0.3초마다 POST /api/entry/sync → {capture, lcd1, lcd2, gates, beeps}
 [파이 #2  entry_pi.py]  GrovePi │  요청이 있으면 입구 카메라로 찍고 OCR → POST /api/entry {plate, seq}
    LCD1·LCD2(GrovePi I2C) ←────┤  파이 #1이 칸 배정 → 입구 차단봉 '열기' 결정, LCD 문구 결정
-   차단봉 서보 2개 ←───────────┘  gates = {entry, exit}: 파이 #2가 그대로 서보를 열고 닫는다
+   차단봉 서보 2개·부저 ←──────┘  gates = {entry, exit}, beeps = [횟수]: 파이 #2가 그대로 서보·부저를 움직인다
 [파이 #1]  출구 센서 → 출구 카메라 OCR → 위치 사후 보정 + 요금 + DB → 출구 차단봉 '열기' 결정
 ```
 
@@ -78,7 +78,7 @@ python3 tests/check_ocr_accuracy.py
 
 BCM 번호 기준. 바꾸려면 `config.py`만 수정한다.
 
-### 파이 #1 (센서·LED·부저) - T-Cobbler
+### 파이 #1 (센서·LED) - T-Cobbler
 
 | 부품 | 부품 핀 | 파이 핀 |
 |---|---|---|
@@ -90,7 +90,6 @@ BCM 번호 기준. 바꾸려면 `config.py`만 수정한다.
 | 2색 LED P3 | 빨강 / 초록 | GPIO24 / GPIO25 |
 | 2색 LED P4 | 빨강 / 초록 | GPIO12 / GPIO16 |
 | 2색 LED 공통 | 가운데 다리 | 220~330Ω 저항 → GND (LED마다 1개. 공통 애노드면 3.3V + `LED_COMMON_ANODE = True`) |
-| 부저 (능동) | + / − | GPIO20 / GND (안 달면 `PIN_BUZZER = None`) |
 | Pi Camera V2.1 (출구) | 리본 케이블 | CSI 포트 |
 
 LED 색: 초록 = 빈칸, 빨강 = 사용 중, 주황(빨강+초록) = 예약석 대기, 빨강 깜빡임 = 무단 주차.
@@ -116,6 +115,11 @@ LCD는 GrovePi의 **I2C 포트**에 꽂는다(GrovePi의 I2C 포트는 파이 I2
 | Pi Camera V2.1 (입구) | CSI 포트 (GrovePi를 꽂은 채로 리본 케이블을 넣는다) |
 
 GrovePi가 쓰는 핀(3·5번 I2C, 8·10번 시리얼, 19·21·23·24·26번 SPI)에는 아무것도 꽂지 않는다.
+
+부저는 **Grove 부저 모듈**을 Grove 케이블로 GrovePi **D8 포트**에 꽂는다(`BUZZER_GROVE_PORT = 8`, 다른 D 포트면 그 번호).
+GrovePi에 I2C로 '디지털 출력' 명령을 보내서 울리므로 GrovePi 라이브러리는 필요 없고 `smbus2`만 있으면 된다.
+울릴 때는 파이 #1이 정한다(입차 1번, 출차 2번, 만차·중복·예약석 무단 주차 3번). 파이 #2는 0.3초마다 받아서 울린다.
+파이 #2에서 `python3 hardware.py --beep`으로 1·2·3번 울려 볼 수 있다.
 
 서보 종류는 `ENTRY_SERVO_KIND` / `EXIT_SERVO_KIND`(`"angle"` = 180°, `"continuous"` = 360°)로 바꾼다.
 360° 서보는 각도를 못 잡아서 '`SERVO360_SPEED` 속도로 `SERVO360_OPEN_SEC`초 돌리고 멈춤'으로 연다.
@@ -175,7 +179,7 @@ python3 -m venv --system-site-packages ~/parking-venv
 ```
 
 ```bash
-~/parking-venv/bin/pip install pytesseract RPLCD pytest
+~/parking-venv/bin/pip install pytesseract RPLCD smbus2 pytest
 ```
 
 ## 4. 두 파이 네트워크 설정
@@ -197,13 +201,13 @@ curl http://<파이1 주소>:5000/api/status
 
 ## 5. 파이에서 실행
 
-파이 #1 (센서·LED·부저·출구 카메라, 웹):
+파이 #1 (센서·LED·출구 카메라, 웹):
 
 ```bash
 cd parking && ~/parking-venv/bin/python main_pi.py
 ```
 
-파이 #2 (GrovePi, 입구 카메라·LCD·차단봉 서보):
+파이 #2 (GrovePi, 입구 카메라·LCD·차단봉 서보·부저):
 
 ```bash
 cd parking && MAIN_PI_HOST=<파이1 주소> ~/parking-venv/bin/python entry_pi.py
@@ -212,8 +216,8 @@ cd parking && MAIN_PI_HOST=<파이1 주소> ~/parking-venv/bin/python entry_pi.p
 관리 화면은 같은 핫스팟에 연결된 휴대폰에서 `http://<파이1 주소>:5000`.
 파이에서도 `PARKING_SIM=1`을 주면 SIM으로 돈다(부품 연결 전 네트워크만 확인할 때 유용).
 
-API: `GET /api/status`, `POST /api/entry/sync {}` → `{"capture", "lcd1", "lcd2", "gates": {"entry", "exit"}}`,
-`POST /api/entry {"plate", "seq"}` → `{"ok", "reason", "spot", "open", "lcd1", "lcd2", "gates"}`,
+API: `GET /api/status`, `POST /api/entry/sync {}` → `{"capture", "lcd1", "lcd2", "gates": {"entry", "exit"}, "beeps": [횟수]}`,
+`POST /api/entry {"plate", "seq"}` → `{"ok", "reason", "spot", "open", "lcd1", "lcd2", "gates", "beeps"}`,
 `POST /api/reserve {"plate", "action": "add"|"remove"}`, 그 밖은 `web.py` 맨 위 설명 참고.
 
 ## 6. 실제 파이 체크리스트 (노트북에서 확인할 수 없는 부분)
@@ -226,7 +230,7 @@ API: `GET /api/status`, `POST /api/entry/sync {}` → `{"capture", "lcd1", "lcd2
 - [ ] 칸 센서 4개: 차를 올리면 관리 화면의 해당 칸이 빨강이 되고 그 칸 LED가 초록 → 빨강이 된다
 - [ ] 파이 #2에서 `python3 hardware.py --gates`: 입구(180°)는 `SERVO_CLOSED_ANGLE` / `SERVO_OPEN_ANGLE`, 출구(360°)는 `SERVO360_OPEN_SEC` / `SERVO360_DIRECTION`이 차단봉 90°와 맞는다
 - [ ] LED: 빈칸 초록, 사용 중 빨강, 예약석 대기 주황, 무단 주차 빨강 깜빡임 (빨강/초록이 반대면 `PIN_LEDS` 쌍 순서를 바꾼다, 아예 안 켜지면 `LED_COMMON_ANODE`)
-- [ ] (부저를 달았다면) 능동형인지 (수동형이면 `hardware.py`에서 `TonalBuzzer`로 교체)
+- [ ] 파이 #2에서 `python3 hardware.py --beep`: Grove 부저(D8)가 1·2·3번 울린다. 안 울리면 `i2cdetect -y 1`에 0x04(GrovePi)가 보이는지, 포트 번호가 `BUZZER_GROVE_PORT`와 같은지
 - [ ] 카메라: `rpicam-still -o test.jpg`로 번호판이 선명한지 (V2.1은 근접 초점이 안 맞을 수 있어 렌즈를 돌려 조정)
 - [ ] 실제 촬영 사진 10장 이상으로 `tests/check_ocr_accuracy.py <폴더>` 정확도 확인, 파이 3에서의 인식 시간 측정
 - [ ] 번호판 인쇄물: 흰 바탕 + 검은 테두리 + 굵은 글꼴 (윤곽 검출이 테두리 사각형에 의존한다)

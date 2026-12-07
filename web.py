@@ -2,8 +2,8 @@
 
 API
   GET  /api/status                         전체 상태
-  POST /api/entry/sync {}                  파이 #2가 0.3초마다 → {"capture": 촬영 요청 번호|null, "lcd1", "lcd2", "gates"}
-  POST /api/entry    {"plate", "seq"}      파이 #2가 찍은 번호판 → {"ok", "reason", "spot", "open", "lcd1", "lcd2", "gates"}
+  POST /api/entry/sync {}                  파이 #2가 0.3초마다 → {"capture": 촬영 요청 번호|null, "lcd1", "lcd2", "gates", "beeps"}
+  POST /api/entry    {"plate", "seq"}      파이 #2가 찍은 번호판 → {"ok", "reason", "spot", "open", "lcd1", "lcd2", "gates", "beeps"}
   POST /api/exit     {"plate": "12가3456"}  출차 처리(테스트·외부용) → {"open", "fee", "spot"}
   POST /api/reserve  {"plate": "...", "action": "add" | "remove"}
   GET  /api/find?q=12가3456 | q=3456       내 차 찾기 (차량 번호 전체 또는 뒷자리 4자리)
@@ -147,7 +147,7 @@ PAGE = """<!doctype html>
 <section><h2>주차 현황</h2>
   <div class="spots" id="spots"></div>
   <div class="msg warn" id="sensorErr" style="display:none"></div>
-  <div class="msg warn" id="offline" style="display:none">입구 카메라·LCD·차단봉(파이 #2)과 연결이 끊겼어요 - 차단봉이 움직이지 않아요. 파이 #2 전원·Wi-Fi·entry_pi.py 실행을 확인하세요</div>
+  <div class="msg warn" id="offline" style="display:none">입구 카메라·LCD·차단봉·부저(파이 #2)와 연결이 끊겼어요 - 차단봉이 움직이지 않아요. 파이 #2 전원·Wi-Fi·entry_pi.py 실행을 확인하세요</div>
   <p class="free"><span id="free"></span><small id="lcd"></small><small id="lcd2"></small></p>
 </section>
 
