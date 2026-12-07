@@ -118,6 +118,9 @@ class _SimBase:
         src = self.camera_source
         if not src:
             return PlateText("")
+        if "/" in src and not os.path.isfile(src):       # '12가3456/전기차' = 번호판 + 종류
+            text, kind = src.split("/", 1)
+            return PlateText(text, kind.strip())
         path = src if os.path.isfile(src) else os.path.join(config.PLATES_DIR, src)
         if os.path.isfile(path):
             return path                  # plate_ocr.read_plate가 파일을 읽는다

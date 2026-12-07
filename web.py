@@ -3,7 +3,7 @@
 API
   GET  /api/status                         전체 상태
   POST /api/entry/sync {}                  파이 #2가 0.3초마다 → {"capture": 촬영 요청 번호|null, "lcd1", "lcd2", "gates", "beeps"}
-  POST /api/entry    {"plate", "seq"}      파이 #2가 찍은 번호판 → {"ok", "reason", "spot", "open", "lcd1", "lcd2", "gates", "beeps"}
+  POST /api/entry    {"plate", "seq", "kind"}      파이 #2가 찍은 번호판 → {"ok", "reason", "spot", "open", "lcd1", "lcd2", "gates", "beeps"}
   POST /api/exit     {"plate": "12가3456"}  출차 처리(테스트·외부용) → {"open", "fee", "spot"}
   POST /api/reserve  {"plate": "...", "action": "add" | "remove"}
   GET  /api/find?q=12가3456 | q=3456       내 차 찾기 (차량 번호 전체 또는 뒷자리 4자리)
@@ -41,7 +41,8 @@ def create_app(controller):
     def entry_car():
         d = body()
         seq = d.get("seq")
-        return jsonify(controller.entry_request(d.get("plate"), seq if isinstance(seq, int) else None))
+        return jsonify(controller.entry_request(d.get("plate"), seq if isinstance(seq, int) else None,
+                                                kind=d.get("kind")))
 
     @app.post("/api/entry/sync")
     def entry_sync():
@@ -140,6 +141,8 @@ PAGE = """<!doctype html>
   .warn { color:#c62828; font-weight:600; }
   .spot .warn { color:#fff; background:#c62828; border-radius:4px; margin-top:4px; opacity:1; }
   .result { font-size:17px; font-weight:600; }
+  .kind { display:inline-block; font-size:11px; padding:1px 6px; border-radius:6px; margin-left:6px; vertical-align:1px; }
+  .kind-ev { background:#dbeafe; color:#1e40af; } .kind-biz { background:#fef3c7; color:#92400e; }
 </style></head><body><main>
 <h1>미니 주차장 관리 <small id="clock"></small></h1>
 <div class="banner" id="pending">입구에 번호판을 읽지 못한 차량이 기다리고 있습니다. 아래 '수동 조작'에서 번호판을 입력하세요.</div>
@@ -183,6 +186,12 @@ const LED = {green:'빈칸', red:'사용중', orange:'예약 대기', blink_red:
 const REASON = {full:'만차입니다', reserved_busy:'예약석이 사용 중입니다', duplicate:'이미 입차된 번호판입니다',
                 unknown_plate:'주차 기록이 없는 번호판입니다', plate_unreadable:'번호판 형식이 아닙니다'};
 
+const KIND_CLS = {'전기차': 'kind kind-ev', '영업용': 'kind kind-biz'};
+function plateEl(plate, kind, extra) {          // 번호판 + 종류 표시(전기차·영업용만 꼬리표)
+  const s = el('span', plate + (extra || ''));
+  if (KIND_CLS[kind]) s.append(el('span', kind, KIND_CLS[kind]));
+  return s;
+}
 function el(tag, text, cls) { const e = document.createElement(tag); if (text != null) e.textContent = text; if (cls) e.className = cls; return e; }
 function fill(id, items, emptyText) {            // textContent만 써서 번호판 문자열을 안전하게 표시
   const box = $(id); box.replaceChildren();
@@ -215,9 +224,9 @@ async function refresh() {
   $('lcd').textContent = 'LCD1: ' + s.lcd1.join(' | ');
   $('lcd2').textContent = 'LCD2: ' + s.lcd2.join(' | ');
   fill('alerts', s.alerts.map(a => [el('span', a.message), el('time', hhmm(a.ts))]), '알림 없음');
-  fill('cars', s.cars.map(c => [el('span', c.plate), el('span', c.text, 'sub')]), '주차 중인 차량 없음');
+  fill('cars', s.cars.map(c => [plateEl(c.plate, c.kind), el('span', c.text, 'sub')]), '주차 중인 차량 없음');
   fill('recent', s.recent.map(r => [
-    el('span', r.plate + (r.exit_ts ? ' 출차 ' + (r.exit_spot || '') + ' · ' + won(r.fee || 0) : ' 입차 → ' + r.guided_spot)),
+    plateEl(r.plate, r.plate_kind, r.exit_ts ? ' 출차 ' + (r.exit_spot || '') + ' · ' + won(r.fee || 0) : ' 입차 → ' + r.guided_spot),
     el('time', hhmm(r.exit_ts || r.enter_ts))]), '기록 없음');
   fill('rsv', s.reservations.map(p => {
     const b = el('button', '삭제', 'ghost small'); b.onclick = () => reserve('remove', p);
@@ -229,7 +238,7 @@ async function findCar() {
   if (!r.ok) { box.textContent = r.error; return; }
   if (!r.cars.length) { box.textContent = '현재 주차 기록 없음'; return; }
   r.cars.forEach(c => { box.append(el('div', c.zone + ' · ' + c.where, 'result'),
-                                   el('div', c.plate + ' · ' + c.duration + ' · ' + won(c.fee), 'sub')); });
+                                   el('div', c.plate + ' · ' + c.kind + ' · ' + c.duration + ' · ' + won(c.fee), 'sub')); });
 }
 async function reserve(action, plate) {
   const r = await post('/api/reserve', {plate: plate || $('rsvPlate').value, action});

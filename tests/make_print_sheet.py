@@ -2,6 +2,7 @@
 
 크기별로 각 번호판을 2장씩(앞·뒤) 찍는다. 인쇄할 때 '실제 크기(100%)'로 출력할 것.
 지역명 번호판(영업용, 노란 바탕)과 옛 초록 번호판은 글자가 작아서 폭 40mm 이상 권장.
+전기차 번호판은 하늘색 바탕이라 컬러로 인쇄해야 바탕색으로 '전기차'를 구분한다.
 한 장에 다 안 들어가면 다음 페이지로 넘긴다.
 """
 import os
@@ -10,7 +11,7 @@ import sys
 from PIL import Image, ImageDraw
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from make_plates import OLD, find_font, make_plate  # noqa: E402
+from make_plates import EV, OLD, find_font, make_plate  # noqa: E402
 
 DPI = 300
 MM = DPI / 25.4
@@ -20,6 +21,7 @@ SECTIONS = [
     ("지역명 한 줄", ["경남12바3456", "서울34사5678"], False, [40, 50]),
     ("지역명 두 줄", ["경남12가3456", "서울34나5678"], True, [40, 50]),
     ("옛 초록 번호판", ["서울12가3456", "부산56다7890", "서울1가2345"], OLD, [40, 50]),
+    ("전기차 (하늘색)", ["157나2468", "34더5678"], EV, [30, 40]),
 ]
 
 

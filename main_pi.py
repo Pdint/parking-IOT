@@ -16,7 +16,7 @@ from arrival_tracker import ArrivalTracker, Move
 from db import DB, calc_fee, format_duration
 from hardware import CAR, ERROR, Gate, classify_mm, make_main_hardware
 from parking_logic import ESTIMATED, UNKNOWN, ParkingManager
-from plate_ocr import normalize, read_plate, same_plate
+from plate_ocr import KINDS, kind_from_text, normalize, read_plate, same_plate
 
 
 class Debouncer:
@@ -224,7 +224,7 @@ class Controller:
             self._show_lcd2(allocator.LCD2_PLATE_ERROR, now)
             self._alert("ocr_fail", "입구 카메라(파이 #2) 응답 없음 - 관리 화면에서 번호판을 직접 입력하세요", now)
 
-    def entry_request(self, plate, seq=None, now=None):
+    def entry_request(self, plate, seq=None, now=None, kind=None):
         """파이 #2가 촬영 요청(seq)에 대한 번호판을 보낸다 (plate=None이면 인식 실패).
         돌려주는 값: ok/reason/spot, open(입구 차단봉을 열었나), lcd1/lcd2"""
         now = self.clock() if now is None else now
@@ -239,7 +239,7 @@ class Controller:
                 self._alert("ocr_fail", "입차 번호판 인식 실패 - 관리 화면에서 번호판을 직접 입력하세요", now)
                 r = self._entry_result(False, "ocr_fail")
             else:
-                r = self.admit(plate, now)
+                r = self.admit(plate, now, kind=kind)
             return {**r, "open": r["ok"], **self._to_entry_pi()}
 
     def gate_commands(self):
@@ -267,7 +267,7 @@ class Controller:
                            "plate": plate, "spot": spot}
         return self.last_entry
 
-    def admit(self, plate, now=None):
+    def admit(self, plate, now=None, kind=None):
         """번호판이 확인된 차를 입차 처리하고 입구 차단봉을 연다 (자동 인식 / 관리 화면 직접 입력 공통)"""
         now = self.clock() if now is None else now
         with self.lock:
@@ -289,7 +289,9 @@ class Controller:
                 return self._entry_result(False, a.reason, plate)
             self.pm.on_enter(plate, a.spot)
             self.arrivals.on_enter(plate, a.spot, now)
-            self.db.record_enter(plate, a.spot, now, reserved)
+            if kind not in KINDS:                     # 관리 화면 직접 입력 등 색을 모를 때는 글자로 짐작
+                kind = kind_from_text(plate)
+            self.db.record_enter(plate, a.spot, now, reserved, kind)
             if reserved:
                 self.vans.add(plate)
                 self.reserved_assigned = plate
@@ -363,7 +365,8 @@ class Controller:
         car = self.pm.records.get(plate)
         spot = car.spot if car else None
         zone = ("예약석" if spot == config.RESERVED_SPOT else "일반 주차구역") if spot else "위치 확인 중"
-        return {"plate": plate, "where": where, "zone": zone, "seconds": int(seconds),
+        kind = (session or {}).get("plate_kind") or kind_from_text(plate)
+        return {"plate": plate, "kind": kind, "where": where, "zone": zone, "seconds": int(seconds),
                 "duration": format_duration(seconds), "fee": fee,
                 "text": f"{where} · {format_duration(seconds)} · {fee:,}원"}
 

@@ -26,7 +26,50 @@ TWO_LINE_MAX_RATIO = 3.0      # 가로/세로 비가 이보다 작으면 두 줄
 
 
 class PlateText(str):
-    """SIM 카메라가 '사진 대신' 돌려주는 번호판 문자열"""
+    """SIM 카메라가 '사진 대신' 돌려주는 번호판 문자열. kind = 번호판 종류(일반/영업용/전기차), 모르면 None"""
+
+    def __new__(cls, text, kind=None):
+        obj = super().__new__(cls, text)
+        obj.kind = kind
+        return obj
+
+
+# ── 번호판 종류 (바탕색) ──────────────────────────────────
+KIND_NORMAL, KIND_BUSINESS, KIND_EV = "일반", "영업용", "전기차"
+KINDS = (KIND_NORMAL, KIND_BUSINESS, KIND_EV)
+# 바탕색 → 종류. 흰색 = 일반, 노랑 = 영업용(택시·버스·택배), 하늘색 = 전기차, 초록 = 2004년 이전 옛 자가용(일반)
+COLOR_KIND = {"white": KIND_NORMAL, "green": KIND_NORMAL, "yellow": KIND_BUSINESS, "blue": KIND_EV}
+BUSINESS_LETTERS = "바사아자배"          # 영업용 번호판에만 쓰는 한글 (색을 못 볼 때 보조로 쓴다)
+
+
+def kind_from_text(plate):
+    """글자만 보고 짐작한 종류: 영업용 한글이면 영업용, 아니면 일반 (전기차는 글자로 알 수 없다)"""
+    plate = core(plate or "")
+    return KIND_BUSINESS if len(plate) >= 5 and plate[-5] in BUSINESS_LETTERS else KIND_NORMAL
+
+
+def plate_color(img, corners):
+    """번호판 바탕색: white / yellow / blue / green / None(모르겠음).
+    번호판 영역 픽셀의 HSV 중간값으로 본다(바탕이 글자보다 넓으므로 중간값은 바탕색).
+    OpenCV의 색상(H)은 0~180: 노랑 ≈ 25, 초록 ≈ 60, 하늘색 ≈ 100."""
+    import cv2
+    import numpy as np
+    mask = np.zeros(img.shape[:2], np.uint8)
+    cv2.fillConvexPoly(mask, corners.astype(np.int32), 255)
+    hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
+    hue, sat, val = (float(np.median(hsv[..., i][mask > 0])) for i in range(3))
+    if sat < PLATE_COLOR["min_sat"]:
+        return "white" if val >= PLATE_COLOR["white_min_val"] else None
+    for name in ("yellow", "green", "blue"):
+        lo, hi = PLATE_COLOR[name]
+        if lo <= hue <= hi:
+            return name
+    return None
+
+
+# 바탕색 판별 기준 (실제 카메라·조명에서 python3 plate_ocr.py --color 사진.jpg 로 값을 보고 맞춘다)
+PLATE_COLOR = {"min_sat": 60, "white_min_val": 90,
+               "yellow": (15, 40), "green": (41, 84), "blue": (85, 130)}
 
 
 def normalize(text):
@@ -222,14 +265,8 @@ def _drop_region_column(binary):
 
 
 def _is_yellow(img, corners):
-    """번호판 바탕이 노란색인가 (영업용). 흰 바탕은 채도가 낮다."""
-    import cv2
-    import numpy as np
-    mask = np.zeros(img.shape[:2], np.uint8)
-    cv2.fillConvexPoly(mask, corners.astype(np.int32), 255)
-    hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
-    hue, sat, _ = (np.median(hsv[..., i][mask > 0]) for i in range(3))
-    return 15 <= hue <= 40 and sat >= 80
+    """번호판 바탕이 노란색인가 (영업용)"""
+    return plate_color(img, corners) == "yellow"
 
 
 def _is_two_line(corners):
@@ -241,9 +278,26 @@ def _is_two_line(corners):
 
 def read_plate(source):
     """source: PlateText(SIM) / 이미지 경로 / BGR numpy 이미지 → 번호판 또는 None"""
+    return read_plate_info(source)["plate"]
+
+
+def read_plate_info(source):
+    """번호판과 종류를 함께 읽는다 → {"plate": 번호판 또는 None, "kind": 일반/영업용/전기차 또는 None, "color"}
+    종류는 번호판 바탕색으로 정하고, 색을 모르겠으면 글자(영업용 한글)로 짐작한다."""
     if isinstance(source, PlateText):
-        return normalize(source)
+        plate = normalize(source)
+        kind = source.kind if source.kind in KINDS else (kind_from_text(plate) if plate else None)
+        return {"plate": plate, "kind": kind if plate else None, "color": None}
     img = _load(source)
+    plate, corners = _read_plate_img(img)
+    if plate is None:
+        return {"plate": None, "kind": None, "color": None}
+    color = plate_color(img, corners)
+    return {"plate": plate, "kind": COLOR_KIND.get(color) or kind_from_text(plate), "color": color}
+
+
+def _read_plate_img(img):
+    """이미지에서 번호판을 찾아 읽는다 → (번호판, 그 영역의 네 꼭짓점) 또는 (None, None)"""
     for corners in find_plate_regions(img):
         two = _is_two_line(corners)
         for mode in (two, not two):                       # 짐작한 형태로 먼저, 안 되면 반대로
@@ -264,8 +318,8 @@ def read_plate(source):
             for text in texts:
                 plate = normalize(text)
                 if plate:
-                    return plate
-    return None
+                    return plate, corners
+    return None, None
 
 
 def check_accuracy(folder, verbose=True):
@@ -295,7 +349,17 @@ if __name__ == "__main__":
     import sys
     target = sys.argv[1] if len(sys.argv) > 1 else os.path.join(
         os.path.dirname(os.path.abspath(__file__)), "tests", "plates")
-    if os.path.isdir(target):
+    if "--color" in sys.argv:              # python3 plate_ocr.py --color 사진.jpg → 번호판 영역 HSV 값 (기준 맞추기용)
+        import cv2
+        import numpy as np
+        img = _load(sys.argv[-1])
+        for corners in find_plate_regions(img):
+            mask = np.zeros(img.shape[:2], np.uint8)
+            cv2.fillConvexPoly(mask, corners.astype(np.int32), 255)
+            hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
+            h, s_, v = (int(np.median(hsv[..., i][mask > 0])) for i in range(3))
+            print(f"후보 영역 H={h} S={s_} V={v} → {plate_color(img, corners)}")
+    elif os.path.isdir(target):
         check_accuracy(target)              # python3 plate_ocr.py [폴더]
     else:
-        print(read_plate(target) or "인식 실패")   # python3 plate_ocr.py 사진.jpg
+        print(read_plate_info(target))      # python3 plate_ocr.py 사진.jpg

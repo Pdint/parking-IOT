@@ -18,6 +18,7 @@ FONTS = [
 ]
 
 OLD = "old"                 # two_line 자리에 넣으면 옛 초록 번호판
+EV = "ev"                   # two_line 자리에 넣으면 전기차 번호판 (하늘색 바탕, 한 줄)
 
 # (번호판, 회전 각도, 밝기, 흐림, 잡음)  - 쉬운 것부터 조건이 나쁜 것까지
 CASES = [
@@ -34,7 +35,19 @@ CASES = [
     ("서울12가3456", 0, 1.00, 0.0, 0, OLD), ("경남34나5678", 2, 0.90, 0.5, 4, OLD),
     ("부산56다7890", -2, 0.85, 0.5, 6, OLD), ("충북78마1234", 3, 0.80, 0.8, 8, OLD),
     ("서울1가2345", 0, 1.00, 0.0, 0, OLD), ("전남7로8899", -3, 0.85, 0.5, 6, OLD),
+    # 전기차 번호판: 하늘색 바탕 검은 글자 (바탕색으로 '전기차'를 구분하는지 확인용)
+    ("12가3456", 0, 1.00, 0.0, 0, EV), ("157나2468", 2, 0.90, 0.5, 4, EV),
+    ("34더5678", -2, 0.80, 0.8, 8, EV),
 ]
+
+
+def expected_kind(text, two_line=False):
+    """정답 번호판 종류: 하늘색 = 전기차, 노랑(지역명이 있는 새 번호판) = 영업용, 흰색·옛 초록 = 일반"""
+    if two_line == EV:
+        return "전기차"
+    if two_line != OLD and split_plate(text)[0]:
+        return "영업용"
+    return "일반"
 
 
 def find_font(size):
@@ -63,6 +76,7 @@ def _center(d, label, font, box, fill="black"):
 
 
 YELLOW = (255, 204, 0)      # 영업용 번호판 바탕
+SKY = (110, 180, 230)       # 전기차 번호판 바탕 (하늘색)
 GREEN = (34, 110, 64)       # 2004년 이전 옛 자가용 번호판 바탕 (흰 글자)
 
 
@@ -74,6 +88,8 @@ def make_plate(text, two_line=False):
     two_line=OLD: 2004년 이전 자가용 - 초록 바탕에 흰 글자, 윗줄 '서울 12'(1996년 이전은 '서울 1'), 아랫줄 '가 3456'"""
     region, num, letter, tail = split_plate(text)
     bg = YELLOW if region else "white"
+    if two_line == EV:                        # 전기차: 일반 번호판과 같은 배치, 바탕만 하늘색
+        bg, two_line = SKY, False
     if two_line:
         ink = "black"
         if two_line == OLD:
@@ -127,9 +143,9 @@ def main():
     for i, (text, *opts) in enumerate(CASES, 1):
         name = f"plate_{i:02d}.png"
         make_scene(text, *opts, rng=rng).save(os.path.join(OUT, name))
-        rows.append((name, text))
+        rows.append((name, text, expected_kind(text, *opts[4:5])))
     with open(os.path.join(OUT, "labels.csv"), "w", newline="", encoding="utf-8") as f:
-        csv.writer(f).writerows([("file", "plate"), *rows])
+        csv.writer(f).writerows([("file", "plate", "kind"), *rows])
     print(f"{len(rows)}장 생성 → {OUT}")
 
 

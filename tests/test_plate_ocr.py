@@ -96,3 +96,42 @@ def test_옛_초록_번호판_흰_글자도_읽는다(plate):
         scene[y:y + h, x:x + width_px] = cv2.resize(pl, (width_px, h), interpolation=cv2.INTER_AREA)
         results.append(read_plate(cv2.GaussianBlur(scene, (3, 3), 0)))
     assert results == [plate, plate]
+
+
+def test_글자로_짐작한_번호판_종류():
+    from plate_ocr import kind_from_text
+    assert kind_from_text("12가3456") == "일반"
+    assert kind_from_text("34바5678") == "영업용" and kind_from_text("경남12사3456") == "영업용"
+    assert kind_from_text("123배4567") == "영업용"
+    assert kind_from_text("") == "일반"
+
+
+def test_SIM_문자열에_종류를_붙일_수_있다():
+    from plate_ocr import read_plate_info
+    assert read_plate_info(PlateText("12가3456", "전기차"))["kind"] == "전기차"
+    assert read_plate_info(PlateText("34바5678"))["kind"] == "영업용"      # 종류가 없으면 글자로
+    assert read_plate_info(PlateText("???"))["kind"] is None
+
+
+@pytest.mark.parametrize("bgr, color", [
+    ((255, 255, 255), "white"), ((0, 204, 255), "yellow"), ((230, 180, 110), "blue"),
+    ((64, 110, 34), "green"), ((40, 40, 40), None)])
+def test_번호판_바탕색(bgr, color):
+    np = pytest.importorskip("numpy"); pytest.importorskip("cv2")
+    from plate_ocr import plate_color
+    img = np.full((100, 300, 3), bgr, np.uint8)
+    corners = np.array([[0, 0], [299, 0], [299, 99], [0, 99]], "float32")
+    assert plate_color(img, corners) == color
+
+
+@needs_ocr
+def test_생성한_번호판_이미지의_종류_판별():
+    pytest.importorskip("cv2"); pytest.importorskip("pytesseract")
+    import csv
+    from plate_ocr import read_plate_info
+    with open(os.path.join(config.PLATES_DIR, "labels.csv"), encoding="utf-8") as f:
+        rows = list(csv.DictReader(f))
+    assert {r["kind"] for r in rows} == {"일반", "영업용", "전기차"}
+    wrong = [(r["file"], r["kind"], info["kind"]) for r in rows
+             if (info := read_plate_info(os.path.join(config.PLATES_DIR, r["file"])))["kind"] != r["kind"]]
+    assert len(wrong) <= 1, wrong
