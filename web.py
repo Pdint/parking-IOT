@@ -6,7 +6,7 @@ API
   POST /api/entry    {"plate", "seq"}      파이 #2가 찍은 번호판 → {"ok", "reason", "spot", "open", "lcd1", "lcd2"}
   POST /api/exit     {"plate": "12가3456"}  출차 처리(테스트·외부용) → {"open", "fee", "spot"}
   POST /api/reserve  {"plate": "...", "action": "add" | "remove"}
-  GET  /api/find?last4=3456                내 차 찾기
+  GET  /api/find?q=12가3456 | q=3456       내 차 찾기 (차량 번호 전체 또는 뒷자리 4자리)
   POST /api/manual/enter {"plate"}         번호판 직접 입력 입차
   POST /api/manual/exit  {"plate"}         번호판 직접 입력 출차 (출차 차단봉도 연다)
   POST /api/manual/gate  {"gate": "entry" | "exit"}
@@ -61,10 +61,14 @@ def create_app(controller):
 
     @app.get("/api/find")
     def find():
-        last4 = (request.args.get("last4") or "").strip()
-        if not (last4.isdigit() and len(last4) == 4):
-            return jsonify({"ok": False, "error": "뒷자리 숫자 4자리를 입력하세요"}), 400
-        return jsonify({"ok": True, "cars": controller.find(last4)})
+        # q: 차량 번호 전체('12가 3456') 또는 뒷자리 4자리('3456'). last4=는 예전 주소 호환용
+        q = "".join((request.args.get("q") or request.args.get("last4") or "").split())
+        if q.isdigit() and len(q) == 4:
+            return jsonify({"ok": True, "cars": controller.find(q)})
+        plate = normalize(q)
+        if plate is None:
+            return jsonify({"ok": False, "error": "차량 번호(예: 12가3456) 또는 뒷자리 숫자 4자리를 입력하세요"}), 400
+        return jsonify({"ok": True, "cars": controller.find(plate)})
 
     @app.post("/api/manual/enter")
     def manual_enter():
@@ -148,7 +152,7 @@ PAGE = """<!doctype html>
 </section>
 
 <section><h2>내 차 찾기</h2>
-  <div class="row"><input id="last4" inputmode="numeric" maxlength="4" placeholder="번호판 뒷자리 4자리"
+  <div class="row"><input id="findQ" maxlength="20" placeholder="차량 번호 (예: 12가3456) 또는 뒷자리 4자리"
       onkeydown="if(event.key==='Enter')findCar()">
     <button onclick="findCar()">찾기</button></div>
   <div class="msg" id="findMsg"></div>
@@ -221,10 +225,11 @@ async function refresh() {
 }
 async function findCar() {
   const box = $('findMsg'); box.replaceChildren();
-  const r = await (await fetch('/api/find?last4=' + encodeURIComponent($('last4').value.trim()))).json();
+  const r = await (await fetch('/api/find?q=' + encodeURIComponent($('findQ').value.trim()))).json();
   if (!r.ok) { box.textContent = r.error; return; }
-  if (!r.cars.length) { box.textContent = '주차 기록 없음'; return; }
-  r.cars.forEach(c => { box.append(el('div', c.text, 'result'), el('div', c.plate, 'sub')); });
+  if (!r.cars.length) { box.textContent = '현재 주차 기록 없음'; return; }
+  r.cars.forEach(c => { box.append(el('div', c.zone + ' · ' + c.where, 'result'),
+                                   el('div', c.plate + ' · ' + c.duration + ' · ' + won(c.fee), 'sub')); });
 }
 async function reserve(action, plate) {
   const r = await post('/api/reserve', {plate: plate || $('rsvPlate').value, action});

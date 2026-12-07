@@ -57,7 +57,33 @@ def test_exit_API로_보정_결과가_알림에_나온다(env):
 def test_find_입력_검사(env):
     _, client = env
     assert client.get("/api/find?last4=12").status_code == 400
+    assert client.get("/api/find?q=가나다").status_code == 400
+    assert client.get("/api/find?q=").status_code == 400
     assert client.get("/api/find?last4=0000").get_json() == {"ok": True, "cars": []}
+    assert client.get("/api/find?q=99하9999").get_json() == {"ok": True, "cars": []}
+
+
+def test_find_차량_번호_전체로_찾기(env):
+    w, client = env
+    w.enter("12가3456"); w.park("P1")
+    w.enter("78나3456"); w.park("P2")                 # 뒷자리가 같은 다른 차
+    r = client.get("/api/find", query_string={"q": "12가 3456"}).get_json()
+    assert [c["plate"] for c in r["cars"]] == ["12가3456"]
+    assert r["cars"][0]["zone"] == "일반 주차구역" and r["cars"][0]["where"] == "P1"
+    r = client.get("/api/find?q=3456").get_json()    # 뒷자리로는 둘 다 나온다
+    assert [c["plate"] for c in r["cars"]] == ["12가3456", "78나3456"]
+    r = client.get("/api/find", query_string={"q": "경남12가3456"}).get_json()   # 지역명만 더 붙은 같은 차
+    assert [c["plate"] for c in r["cars"]] == ["12가3456"]
+    r = client.get("/api/find", query_string={"q": "서울78나3456"}).get_json()
+    assert [c["plate"] for c in r["cars"]] == ["78나3456"]
+
+
+def test_find_예약석_차량은_예약석으로_표시(env):
+    w, client = env
+    client.post("/api/reserve", json={"plate": "123가4567"})
+    w.enter("123가4567"); w.park("P4")
+    c = client.get("/api/find", query_string={"q": "123가4567"}).get_json()["cars"][0]
+    assert c["zone"] == "예약석" and c["where"] == "P4"
 
 
 def test_reserve_API(env):

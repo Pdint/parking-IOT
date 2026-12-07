@@ -350,15 +350,23 @@ class Controller:
         seconds = now - session["enter_ts"] if session else 0
         fee = calc_fee(seconds)
         where = self.pm.find(plate)
-        return {"plate": plate, "where": where, "seconds": int(seconds),
+        car = self.pm.records.get(plate)
+        spot = car.spot if car else None
+        zone = ("예약석" if spot == config.RESERVED_SPOT else "일반 주차구역") if spot else "위치 확인 중"
+        return {"plate": plate, "where": where, "zone": zone, "seconds": int(seconds),
                 "duration": format_duration(seconds), "fee": fee,
                 "text": f"{where} · {format_duration(seconds)} · {fee:,}원"}
 
-    def find(self, last4):
-        """번호판 뒷자리 4자리로 내 차 찾기"""
+    def find(self, query):
+        """내 차 찾기. query는 뒷자리 숫자 4자리('3456') 또는 정규화된 차량 번호('12가3456').
+        차량 번호는 지역명을 빼고 읽힌 경우도 같은 차로 찾는다(same_plate)."""
         now = self.clock()
+        if query.isdigit():
+            match = lambda p: p.endswith(query)                    # noqa: E731
+        else:
+            match = lambda p: same_plate(p, query)                  # noqa: E731
         with self.lock:
-            return [self._car_info(p, now) for p in sorted(self.pm.records) if p.endswith(last4)]
+            return [self._car_info(p, now) for p in sorted(self.pm.records) if match(p)]
 
     def status(self):
         now = self.clock()
