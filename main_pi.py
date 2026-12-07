@@ -16,7 +16,7 @@ from arrival_tracker import ArrivalTracker, Move
 from db import DB, calc_fee, format_duration
 from hardware import CAR, ERROR, Gate, classify_mm, make_main_hardware
 from parking_logic import ESTIMATED, UNKNOWN, ParkingManager
-from plate_ocr import KINDS, kind_from_text, normalize, read_plate, same_plate
+from plate_ocr import KINDS, guess_vehicle, kind_from_text, normalize, read_plate, same_plate
 
 
 class Debouncer:
@@ -291,7 +291,8 @@ class Controller:
             self.arrivals.on_enter(plate, a.spot, now)
             if kind not in KINDS:                     # 관리 화면 직접 입력 등 색을 모를 때는 글자로 짐작
                 kind = kind_from_text(plate)
-            self.db.record_enter(plate, a.spot, now, reserved, kind)
+            vehicle = guess_vehicle(plate, kind)      # 번호판 글자 + 종류로 차량 추정 (예: 노란 '바' = 택시)
+            self.db.record_enter(plate, a.spot, now, reserved, kind, vehicle)
             if reserved:
                 self.vans.add(plate)
                 self.reserved_assigned = plate
@@ -366,7 +367,9 @@ class Controller:
         spot = car.spot if car else None
         zone = ("예약석" if spot == config.RESERVED_SPOT else "일반 주차구역") if spot else "위치 확인 중"
         kind = (session or {}).get("plate_kind") or kind_from_text(plate)
-        return {"plate": plate, "kind": kind, "where": where, "zone": zone, "seconds": int(seconds),
+        vehicle = (session or {}).get("vehicle_type") or guess_vehicle(plate, kind)
+        return {"plate": plate, "kind": kind, "vehicle": vehicle, "where": where, "zone": zone,
+                "seconds": int(seconds),
                 "duration": format_duration(seconds), "fee": fee,
                 "text": f"{where} · {format_duration(seconds)} · {fee:,}원"}
 

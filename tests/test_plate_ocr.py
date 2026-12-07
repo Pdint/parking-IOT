@@ -135,3 +135,24 @@ def test_생성한_번호판_이미지의_종류_판별():
     wrong = [(r["file"], r["kind"], info["kind"]) for r in rows
              if (info := read_plate_info(os.path.join(config.PLATES_DIR, r["file"])))["kind"] != r["kind"]]
     assert len(wrong) <= 1, wrong
+
+
+@pytest.mark.parametrize("plate, kind, expected", [
+    ("12바3456", "영업용", "택시"), ("경남12사3456", "영업용", "택시"), ("33아1234", "영업용", "택시"),
+    ("75자1234", "영업용", "버스"), ("85바1234", "영업용", "영업용 화물차"),
+    ("12바3456", "일반", "승용차"),                     # 아·바·사·자라도 노란 번호판이 아니면 택시로 보지 않는다
+    ("12바3456", "전기차", "전기 택시"),
+    ("123배4567", "영업용", "택배 화물차"), ("12하3456", "일반", "렌터카"), ("157허2468", "전기차", "전기 렌터카"),
+    ("12가3456", "일반", "승용차"), ("157나2468", "전기차", "전기 승용차"), ("72가3456", "일반", "승합차"),
+    ("85가1234", "일반", "화물차"), ("850가1234", "일반", "화물차"), ("99가1234", "일반", "특수차"),
+    ("998가1234", "일반", "긴급차"), ("서울1가2345", "일반", "차량"),     # 한 자리 옛 번호판은 차종을 모른다
+])
+def test_번호판으로_차량_추정(plate, kind, expected):
+    from plate_ocr import guess_vehicle
+    assert guess_vehicle(plate, kind) == expected
+
+
+def test_SIM_읽기_결과에_추정_차량이_있다():
+    from plate_ocr import read_plate_info
+    assert read_plate_info(PlateText("12바3456"))["vehicle"] == "택시"
+    assert read_plate_info(PlateText("157나2468", "전기차"))["vehicle"] == "전기 승용차"

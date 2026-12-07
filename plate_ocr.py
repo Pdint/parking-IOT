@@ -48,6 +48,48 @@ def kind_from_text(plate):
     return KIND_BUSINESS if len(plate) >= 5 and plate[-5] in BUSINESS_LETTERS else KIND_NORMAL
 
 
+# ── 차량 추정 (번호판 글자 + 종류) ──────────────────────────
+# 앞 숫자로 차종: 두 자리(2004~) 01~69 승용, 70~79 승합, 80~97 화물, 98~99 특수
+#                세 자리(2019~) 100~699 승용, 700~799 승합, 800~979 화물, 980~997 특수, 998~999 긴급
+# 한글로 용도: 아·바·사·자 = 운수사업용(택시·버스), 배 = 택배, 하·허·호 = 렌터카
+VEHICLE_CLASS_2 = ((1, 69, "승용"), (70, 79, "승합"), (80, 97, "화물"), (98, 99, "특수"))
+VEHICLE_CLASS_3 = ((100, 699, "승용"), (700, 799, "승합"), (800, 979, "화물"), (980, 997, "특수"),
+                   (998, 999, "긴급"))
+TRANSIT_LETTERS = "아바사자"
+RENTAL_LETTERS = "하허호"
+
+
+def vehicle_class(plate):
+    """앞 숫자로 본 차종: 승용 / 승합 / 화물 / 특수 / 긴급, 모르면 None (한 자리 옛 번호판 등)"""
+    p = core(plate or "")
+    if len(p) < 7:
+        return None
+    num = p[:-5]
+    if not num.isdigit():
+        return None
+    table = {2: VEHICLE_CLASS_2, 3: VEHICLE_CLASS_3}.get(len(num), ())
+    return next((name for lo, hi, name in table if lo <= int(num) <= hi), None)
+
+
+def guess_vehicle(plate, kind=None):
+    """번호판으로 차량을 추정한다 (예: '택시', '버스', '택배 화물차', '렌터카', '전기 승용차', '화물차').
+    kind = 번호판 종류(바탕색). 아·바·사·자는 노란 영업용 번호판일 때만 택시·버스로 본다."""
+    p = core(plate or "")
+    if len(p) < 6:
+        return None
+    letter, cls = p[-5], vehicle_class(plate)
+    base = {"승용": "승용차", "승합": "승합차", "화물": "화물차", "특수": "특수차", "긴급": "긴급차"}.get(cls, "차량")
+    ev = "전기 " if kind == KIND_EV else ""
+    if letter in TRANSIT_LETTERS and kind in (KIND_BUSINESS, KIND_EV):
+        transit = {"승용": "택시", "승합": "버스", "화물": "영업용 화물차"}.get(cls, "영업용 차량")
+        return ev + transit
+    if letter == "배":
+        return ev + "택배 화물차"
+    if letter in RENTAL_LETTERS:
+        return ev + "렌터카"
+    return ev + base
+
+
 def plate_color(img, corners):
     """번호판 바탕색: white / yellow / blue / green / None(모르겠음).
     번호판 영역 픽셀의 HSV 중간값으로 본다(바탕이 글자보다 넓으므로 중간값은 바탕색).
@@ -282,18 +324,21 @@ def read_plate(source):
 
 
 def read_plate_info(source):
-    """번호판과 종류를 함께 읽는다 → {"plate": 번호판 또는 None, "kind": 일반/영업용/전기차 또는 None, "color"}
+    """번호판과 종류를 함께 읽는다 → {"plate": 번호판 또는 None, "kind": 일반/영업용/전기차 또는 None,
+    "color", "vehicle": 추정 차량(택시·버스·렌터카·전기 승용차 등)}
     종류는 번호판 바탕색으로 정하고, 색을 모르겠으면 글자(영업용 한글)로 짐작한다."""
     if isinstance(source, PlateText):
         plate = normalize(source)
         kind = source.kind if source.kind in KINDS else (kind_from_text(plate) if plate else None)
-        return {"plate": plate, "kind": kind if plate else None, "color": None}
+        return {"plate": plate, "kind": kind if plate else None, "color": None,
+                "vehicle": guess_vehicle(plate, kind) if plate else None}
     img = _load(source)
     plate, corners = _read_plate_img(img)
     if plate is None:
-        return {"plate": None, "kind": None, "color": None}
+        return {"plate": None, "kind": None, "color": None, "vehicle": None}
     color = plate_color(img, corners)
-    return {"plate": plate, "kind": COLOR_KIND.get(color) or kind_from_text(plate), "color": color}
+    kind = COLOR_KIND.get(color) or kind_from_text(plate)
+    return {"plate": plate, "kind": kind, "color": color, "vehicle": guess_vehicle(plate, kind)}
 
 
 def _read_plate_img(img):

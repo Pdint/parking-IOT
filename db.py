@@ -15,6 +15,7 @@ CREATE TABLE IF NOT EXISTS sessions (
     exit_spot TEXT,            -- 출차 때 실제로 비워진 칸
     is_reserved INTEGER DEFAULT 0,
     plate_kind TEXT,           -- 번호판 종류: 일반 / 영업용 / 전기차 (바탕색으로 판별)
+    vehicle_type TEXT,         -- 추정 차량: 택시 / 버스 / 택배 화물차 / 렌터카 / 전기 승용차 / 승용차 ...
     enter_ts REAL NOT NULL,
     exit_ts REAL,
     fee INTEGER
@@ -61,9 +62,10 @@ class DB:
         with self._lock:
             self._conn.executescript(SCHEMA)
             cols = [r[1] for r in self._conn.execute("PRAGMA table_info(sessions)")]
-            if "plate_kind" not in cols:       # 예전에 만든 DB 파일에는 이 칸이 없다
-                self._conn.execute("ALTER TABLE sessions ADD COLUMN plate_kind TEXT")
-                self._conn.commit()
+            for col in ("plate_kind", "vehicle_type"):   # 예전에 만든 DB 파일에는 이 칸이 없다
+                if col not in cols:
+                    self._conn.execute(f"ALTER TABLE sessions ADD COLUMN {col} TEXT")
+            self._conn.commit()
 
     def _run(self, sql, args=()):
         with self._lock:
@@ -76,9 +78,9 @@ class DB:
             return [dict(r) for r in self._conn.execute(sql, args).fetchall()]
 
     # ── 입출차 ──
-    def record_enter(self, plate, spot, ts, is_reserved=False, kind=None):
-        self._run("INSERT INTO sessions (plate, guided_spot, is_reserved, plate_kind, enter_ts) "
-                  "VALUES (?,?,?,?,?)", (plate, spot, int(is_reserved), kind, ts))
+    def record_enter(self, plate, spot, ts, is_reserved=False, kind=None, vehicle=None):
+        self._run("INSERT INTO sessions (plate, guided_spot, is_reserved, plate_kind, vehicle_type, enter_ts) "
+                  "VALUES (?,?,?,?,?,?)", (plate, spot, int(is_reserved), kind, vehicle, ts))
 
     def open_session(self, plate):
         rows = self._all("SELECT * FROM sessions WHERE plate=? AND exit_ts IS NULL "

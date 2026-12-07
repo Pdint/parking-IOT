@@ -142,6 +142,7 @@ PAGE = """<!doctype html>
   .spot .warn { color:#fff; background:#c62828; border-radius:4px; margin-top:4px; opacity:1; }
   .result { font-size:17px; font-weight:600; }
   .kind { display:inline-block; font-size:11px; padding:1px 6px; border-radius:6px; margin-left:6px; vertical-align:1px; }
+  .kind { background:#f3f4f6; color:#374151; }
   .kind-ev { background:#dbeafe; color:#1e40af; } .kind-biz { background:#fef3c7; color:#92400e; }
 </style></head><body><main>
 <h1>미니 주차장 관리 <small id="clock"></small></h1>
@@ -186,10 +187,11 @@ const LED = {green:'빈칸', red:'사용중', orange:'예약 대기', blink_red:
 const REASON = {full:'만차입니다', reserved_busy:'예약석이 사용 중입니다', duplicate:'이미 입차된 번호판입니다',
                 unknown_plate:'주차 기록이 없는 번호판입니다', plate_unreadable:'번호판 형식이 아닙니다'};
 
-const KIND_CLS = {'전기차': 'kind kind-ev', '영업용': 'kind kind-biz'};
-function plateEl(plate, kind, extra) {          // 번호판 + 종류 표시(전기차·영업용만 꼬리표)
+const KIND_CLS = {'전기차': 'kind kind-ev', '영업용': 'kind kind-biz', '일반': 'kind'};
+function plateEl(plate, kind, vehicle, extra) {  // 번호판 + 추정 차량 꼬리표 (색은 번호판 종류)
   const s = el('span', plate + (extra || ''));
-  if (KIND_CLS[kind]) s.append(el('span', kind, KIND_CLS[kind]));
+  const tag = vehicle || (kind !== '일반' ? kind : '');
+  if (tag) s.append(el('span', tag, KIND_CLS[kind] || 'kind'));
   return s;
 }
 function el(tag, text, cls) { const e = document.createElement(tag); if (text != null) e.textContent = text; if (cls) e.className = cls; return e; }
@@ -224,9 +226,9 @@ async function refresh() {
   $('lcd').textContent = 'LCD1: ' + s.lcd1.join(' | ');
   $('lcd2').textContent = 'LCD2: ' + s.lcd2.join(' | ');
   fill('alerts', s.alerts.map(a => [el('span', a.message), el('time', hhmm(a.ts))]), '알림 없음');
-  fill('cars', s.cars.map(c => [plateEl(c.plate, c.kind), el('span', c.text, 'sub')]), '주차 중인 차량 없음');
+  fill('cars', s.cars.map(c => [plateEl(c.plate, c.kind, c.vehicle), el('span', c.text, 'sub')]), '주차 중인 차량 없음');
   fill('recent', s.recent.map(r => [
-    plateEl(r.plate, r.plate_kind, r.exit_ts ? ' 출차 ' + (r.exit_spot || '') + ' · ' + won(r.fee || 0) : ' 입차 → ' + r.guided_spot),
+    plateEl(r.plate, r.plate_kind, r.vehicle_type, r.exit_ts ? ' 출차 ' + (r.exit_spot || '') + ' · ' + won(r.fee || 0) : ' 입차 → ' + r.guided_spot),
     el('time', hhmm(r.exit_ts || r.enter_ts))]), '기록 없음');
   fill('rsv', s.reservations.map(p => {
     const b = el('button', '삭제', 'ghost small'); b.onclick = () => reserve('remove', p);
@@ -238,7 +240,7 @@ async function findCar() {
   if (!r.ok) { box.textContent = r.error; return; }
   if (!r.cars.length) { box.textContent = '현재 주차 기록 없음'; return; }
   r.cars.forEach(c => { box.append(el('div', c.zone + ' · ' + c.where, 'result'),
-                                   el('div', c.plate + ' · ' + c.kind + ' · ' + c.duration + ' · ' + won(c.fee), 'sub')); });
+                                   el('div', c.plate + ' · ' + (c.vehicle || c.kind) + ' · ' + c.duration + ' · ' + won(c.fee), 'sub')); });
 }
 async function reserve(action, plate) {
   const r = await post('/api/reserve', {plate: plate || $('rsvPlate').value, action});

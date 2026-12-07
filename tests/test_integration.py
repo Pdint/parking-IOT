@@ -293,6 +293,9 @@ def test_번호판_종류가_입차_기록과_관리_화면에_남는다():
     assert w.c.admit("56다7890")["ok"]                    # 관리 화면 직접 입력 → 일반
     kinds = {r["plate"]: r["plate_kind"] for r in w.db.recent_sessions()}
     assert kinds == {"12가3456": "전기차", "34바5678": "영업용", "56다7890": "일반"}
+    vehicles = {r["plate"]: r["vehicle_type"] for r in w.db.recent_sessions()}
+    assert vehicles == {"12가3456": "전기 승용차", "34바5678": "택시", "56다7890": "승용차"}
+    assert {c["plate"]: c["vehicle"] for c in w.c.status()["cars"]}["34바5678"] == "택시"
 
 
 def test_예전_DB_파일에도_번호판_종류_칸을_추가한다(tmp_path):
@@ -306,5 +309,6 @@ def test_예전_DB_파일에도_번호판_종류_칸을_추가한다(tmp_path):
     con.execute("INSERT INTO sessions (plate, guided_spot, enter_ts) VALUES ('12가3456', 'P1', 1)")
     con.commit(); con.close()
     db = DB(path)
-    db.record_enter("34나5678", "P2", 2, kind="전기차")
+    db.record_enter("34나5678", "P2", 2, kind="전기차", vehicle="전기 승용차")
     assert [r["plate_kind"] for r in db.open_sessions()] == [None, "전기차"]
+    assert [r["vehicle_type"] for r in db.open_sessions()] == [None, "전기 승용차"]
