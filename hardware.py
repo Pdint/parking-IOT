@@ -508,7 +508,7 @@ class RealMainHardware:
     """파이 #1: 칸 센서 4 + 입구 센서 + 출구 센서, 2색 LED 4, 출구 카메라.
     차단봉 서보와 부저는 파이 #2에 있어서 entry_*/gate_*/beep은 요청만 기록한다(파이 #2가 받아 간다)."""
 
-    def __init__(self):
+    def __init__(self, camera=True):
         sensors = _make_sensors({**config.PIN_SPOT_SENSORS, "entry": config.PIN_ENTRY_SENSOR,
                                  "exit": config.PIN_EXIT_SENSOR})
         self._spots = {s: sensors[s] for s in config.SPOTS}
@@ -516,7 +516,7 @@ class RealMainHardware:
         self.entry_is_open = self.gate_is_open = False    # 파이 #2에 보낼 차단봉 명령
         self._leds = _RealLeds(config.PIN_LEDS)
         self._beep_queue = _BeepQueue()
-        self._camera = _RealCamera()
+        self._camera = _RealCamera() if camera else None
 
     def read_spot_mm(self, spot):
         return self._spots[spot].distance()
@@ -561,7 +561,8 @@ class RealMainHardware:
         return self._camera.capture()
 
     def close(self):
-        self._camera.close()
+        if self._camera:
+            self._camera.close()
 
 
 class RealEntryHardware:
@@ -630,7 +631,7 @@ if __name__ == "__main__":
     import sys
     import time
     if "--sensors" in sys.argv:
-        hw = make_main_hardware()
+        hw = RealMainHardware(camera=False) if not config.SIM else SimMainHardware()   # 카메라 없이도 확인
         try:
             while True:
                 vals = {**{s: hw.read_spot_mm(s) for s in config.SPOTS},
