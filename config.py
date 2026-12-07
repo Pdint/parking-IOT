@@ -53,8 +53,11 @@ PIN_EXIT_SERVO = 13                       # 33번 핀 (파이 쪽 노출 핀)
 # 서보 종류: "angle" = 180° 서보(SG90, 각도로 열고 닫음) / "continuous" = 360° 연속회전 서보(시간으로)
 ENTRY_SERVO_KIND = "angle"
 EXIT_SERVO_KIND = "continuous"
-# Grove 부저 모듈은 GrovePi의 D 포트에 Grove 케이블로 꽂는다. 8 = D8 포트. 안 달면 None
-BUZZER_GROVE_PORT = 8
+# Grove 부저 모듈 연결: 둘 중 하나만 쓴다 (둘 다 None이면 부저 없음)
+#   BUZZER_GPIO       = 파이 핀에 바로 연결 (노랑 SIG → 36번 핀 = GPIO16, 빨강 → 3.3V/5V, 검정 → 39번 GND)
+#   BUZZER_GROVE_PORT = GrovePi D 포트 번호 (8 = D8). GrovePi(0x04)가 응답해야 울린다
+BUZZER_GPIO = 16
+BUZZER_GROVE_PORT = None
 # 파이 #1과 이 시간 넘게 연결이 끊기면 파이 #2가 차단봉을 스스로 닫는다(초)
 GATE_OFFLINE_CLOSE_SEC = 15.0
 I2C_PORT = 1                              # GrovePi의 I2C 포트 = 파이 I2C 1번 버스 (GrovePi 자체는 0x04)

@@ -116,8 +116,9 @@ LCD는 GrovePi의 **I2C 포트**에 꽂는다(GrovePi의 I2C 포트는 파이 I2
 
 GrovePi가 쓰는 핀(3·5번 I2C, 8·10번 시리얼, 19·21·23·24·26번 SPI)에는 아무것도 꽂지 않는다.
 
-부저는 **Grove 부저 모듈**을 Grove 케이블로 GrovePi **D8 포트**에 꽂는다(`BUZZER_GROVE_PORT = 8`, 다른 D 포트면 그 번호).
-GrovePi에 I2C로 '디지털 출력' 명령을 보내서 울리므로 GrovePi 라이브러리는 필요 없고 `smbus2`만 있으면 된다.
+부저는 **Grove 부저 모듈**을 파이 쪽 노출 핀에 바로 연결한다(GrovePi가 응답하지 않아도 울리게).
+Grove-암 변환 케이블로 노랑(SIG) → **36번 핀 = GPIO16**, 빨강 → 3.3V(17번) 또는 5V(2·4번) 중 빈 곳, 검정 → **39번 핀 = GND**, 흰색은 안 꽂는다(`BUZZER_GPIO = 16`).
+GrovePi D 포트에 꽂아 쓰려면 `BUZZER_GPIO = None`, `BUZZER_GROVE_PORT = 8`(D8)로 바꾼다. 이때는 GrovePi(0x04)가 응답해야 하고 `smbus2`가 필요하다.
 울릴 때는 파이 #1이 정한다(입차 1번, 출차 2번, 만차·중복·예약석 무단 주차 3번). 파이 #2는 0.3초마다 받아서 울린다.
 파이 #2에서 `python3 hardware.py --beep`으로 1·2·3번 울려 볼 수 있다.
 

@@ -443,6 +443,21 @@ class _GroveBuzzer:
         self._bus.close()
 
 
+class _GpioBuzzer:
+    """Grove 부저 모듈을 파이 핀에 바로 연결 (모듈에 트랜지스터가 있어서 GPIO로 바로 켤 수 있다)"""
+
+    def __init__(self, pin):
+        from gpiozero import Buzzer
+        self._dev = Buzzer(pin)
+
+    def beep(self, times):
+        self._dev.beep(on_time=0.12, off_time=0.12, n=times, background=True)
+
+    def close(self):
+        self._dev.off()
+        self._dev.close()
+
+
 class _RealCamera:
     def __init__(self):
         from picamera2 import Picamera2
@@ -575,11 +590,13 @@ class RealEntryHardware:
         self._exit_servo = _RealGateServo(config.PIN_EXIT_SERVO, config.EXIT_SERVO_KIND)
         self.entry_gate_open = self.exit_gate_open = False   # 켤 때는 닫힌 상태로 본다
         self._buzzer = None
-        if config.BUZZER_GROVE_PORT is not None:
-            try:
+        try:
+            if getattr(config, "BUZZER_GPIO", None) is not None:
+                self._buzzer = _GpioBuzzer(config.BUZZER_GPIO)
+            elif config.BUZZER_GROVE_PORT is not None:
                 self._buzzer = _GroveBuzzer(config.BUZZER_GROVE_PORT)
-            except Exception as e:      # noqa: BLE001 - 부저가 없어도 나머지는 동작하게
-                print(f"[hardware] Grove 부저 초기화 실패: {e} ('i2cdetect -y 1'에 0x04가 보이는지 확인)")
+        except Exception as e:      # noqa: BLE001 - 부저가 없어도 나머지는 동작하게
+            print(f"[hardware] 부저 초기화 실패: {e}")
         self._camera = _RealCamera() if camera else None
 
     def beep(self, times=1):
@@ -627,7 +644,7 @@ def make_entry_hardware(sim=None, verbose=True):
 if __name__ == "__main__":
     # 파이 #1에서: python3 hardware.py --sensors  → 센서 6개를 0.5초마다 찍는다
     # 파이 #2에서: python3 hardware.py --gates    → 입구·출구 차단봉을 열고 닫아 본다 (각도·360° 시간 맞추기)
-    #              python3 hardware.py --beep     → Grove 부저를 1번, 2번, 3번 울려 본다
+    #              python3 hardware.py --beep     → 부저를 1번, 2번, 3번 울려 본다
     import sys
     import time
     if "--sensors" in sys.argv:
