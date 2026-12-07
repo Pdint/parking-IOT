@@ -1,0 +1,6 @@
+# 라즈베리파이에서 pip로 설치하는 것 (scripts/install_pi.sh가 가상환경에 설치한다)
+# 나머지(flask, opencv, gpiozero, picamera2, tesseract 등)는 apt로 설치한다
+pytesseract     # 번호판 OCR (tesseract-ocr를 파이썬에서 부르기)
+RPLCD           # 1602 I2C LCD(PCF8574)용
+smbus2          # GrovePi(0x04) 부저 명령, I2C 직접 통신
+pytest          # 파이에서 테스트 돌릴 때

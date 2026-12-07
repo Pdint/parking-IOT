@@ -150,6 +150,20 @@ LCD 문구, 촬영 시점, 차단봉을 열고 닫을 시점은 모두 파이 #1
 
 ## 3. 파이 설치 (Raspberry Pi OS Bookworm 기준)
 
+**한 번에 설치 (추천)**: 저장소를 받은 폴더에서 파이 번호에 맞게 실행한다. apt 패키지, pigpiod, (파이 #2는) I2C,
+`~/parking-venv` 가상환경과 `requirements-pi.txt`(pytesseract, RPLCD, smbus2, pytest)를 설치하고 마지막에 확인 결과를 보여 준다.
+Bullseye에서도 동작하며, 설치하지 못한 apt 패키지는 이름을 알려 준다.
+
+```bash
+bash scripts/install_pi.sh 1
+```
+
+```bash
+bash scripts/install_pi.sh 2
+```
+
+아래는 스크립트가 하는 일을 손으로 할 때의 명령이다.
+
 두 파이 공통:
 
 ```bash
