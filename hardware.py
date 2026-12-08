@@ -646,6 +646,7 @@ def make_entry_hardware(sim=None, verbose=True):
 
 if __name__ == "__main__":
     # 파이 #1에서: python3 hardware.py --sensors  → 센서 6개를 0.5초마다 찍는다
+    #              python3 hardware.py --leds     → LED 4개: 칸마다 빨강·초록 하나씩, 그다음 전체 색 바꾸기
     # 파이 #2에서: python3 hardware.py --gates    → 입구·출구 차단봉을 열고 닫아 본다 (각도·360° 시간 맞추기)
     #              python3 hardware.py --beep     → 부저를 1번, 2번, 3번 울려 본다
     import sys
@@ -661,6 +662,30 @@ if __name__ == "__main__":
                 time.sleep(0.5)
         except KeyboardInterrupt:
             pass
+    elif "--leds" in sys.argv:
+        hw = RealMainHardware(camera=False) if not config.SIM else SimMainHardware()
+        names = {"green": "초록 (빈칸)", "red": "빨강 (사용 중)", "orange": "주황 (예약석 대기)",
+                 "blink_red": "빨강 깜빡임 (무단 주차)", "off": "끔"}
+        try:
+            print("① 칸마다 하나씩: 그 칸만 빨강 → 초록. 다른 칸이 켜지면 배선이 바뀐 것")
+            for spot in config.SPOTS:
+                for color in ("red", "green"):
+                    print(f"   {spot} {names[color]}  (핀 {config.PIN_LEDS[spot]})")
+                    for s in config.SPOTS:
+                        hw.set_led(s, color if s == spot else "off")
+                    time.sleep(1.5)
+            print("② 4개 전부 같은 색")
+            for color in ("green", "red", "orange", "blink_red"):
+                print(f"   전체 {names[color]}")
+                for s in config.SPOTS:
+                    hw.set_led(s, color)
+                time.sleep(3)
+        except KeyboardInterrupt:
+            pass
+        finally:
+            for s in config.SPOTS:
+                hw.set_led(s, "off")
+            hw.close()
     elif "--gates" in sys.argv:
         hw = RealEntryHardware(camera=False) if not config.SIM else SimEntryHardware()
         for name, args in (("입구", (True, False)), ("출구", (False, True))):
@@ -674,5 +699,6 @@ if __name__ == "__main__":
         hw.close()
     else:
         print("사용법 (파이 #1): python3 hardware.py --sensors   센서 6개 확인\n"
+              "                 python3 hardware.py --leds      LED 4개 확인\n"
               "       (파이 #2): python3 hardware.py --gates     차단봉 2개 열고 닫기\n"
               "                  python3 hardware.py --beep      Grove 부저 울리기")
