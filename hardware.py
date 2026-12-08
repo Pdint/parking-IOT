@@ -555,13 +555,14 @@ class _GpioBuzzer:
 
 
 class _RealCamera:
-    def __init__(self):
+    def __init__(self, size=None):
         from picamera2 import Picamera2
         self._cam = Picamera2()
         # picamera2의 "RGB888"은 메모리상 BGR 순서라 OpenCV에 그대로 넘길 수 있다
-        # TODO(파이에서 확인): 해상도·초점 거리(미니어처는 가까워서 렌즈를 돌려 맞춰야 할 수 있음)
+        # 초점: V2.1은 먼 곳에 맞춰져 나와서 미니어처 거리(약 11cm)는 렌즈를 돌려 맞춰야 한다
+        size = tuple(size or getattr(config, "CAMERA_SIZE", (1640, 1232)))
         self._cam.configure(self._cam.create_still_configuration(
-            main={"size": (1280, 720), "format": "RGB888"}))
+            main={"size": size, "format": "RGB888"}))
         self._cam.start()
 
     def capture(self):
@@ -840,9 +841,12 @@ if __name__ == "__main__":
     elif "--snap" in sys.argv:
         # 실제 입출차 때와 같은 설정으로 한 장 찍어 저장 → plate_ocr.py --debug 로 원인 찾기
         import cv2
+        # python3 hardware.py --snap 파일.jpg [3280x2464] → 해상도를 바꿔 찍어 비교할 수 있다
         args = sys.argv[sys.argv.index("--snap") + 1:]
-        path = args[0] if args else "snap.jpg"
-        cam = _RealCamera()
+        path = next((a for a in args if a.lower().endswith((".jpg", ".png"))), "snap.jpg")
+        size = next((tuple(int(v) for v in a.lower().split("x")) for a in args
+                     if "x" in a and a.lower().replace("x", "").isdigit()), None)
+        cam = _RealCamera(size)
         time.sleep(1.5)                                   # 노출·화이트밸런스가 자리 잡을 때까지
         img = cam.capture()
         cam.close()
