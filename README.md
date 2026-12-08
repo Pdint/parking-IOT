@@ -86,10 +86,10 @@ BCM 번호 기준. 바꾸려면 `config.py`만 수정한다.
 | HW-006 적외선 센서 P1 / P2 / P3 / P4 | OUT | GPIO5 / GPIO6 / GPIO13 / GPIO19 |
 | HW-006 입구 센서 / 출구 센서 | OUT | GPIO4 / GPIO26 |
 | HW-006 공통 (6개) | VCC / GND | **3.3V** / GND |
-| 2색 LED P1 (다리 3개) | 빨강 / 초록 | GPIO17 / GPIO27 |
-| 2색 LED P2 | 빨강 / 초록 | GPIO22 / GPIO23 |
-| 2색 LED P3 | 빨강 / 초록 | GPIO24 / GPIO25 |
-| 2색 LED P4 | 빨강 / 초록 | GPIO12 / GPIO16 |
+| 2색 LED P1 (다리 3개) | 빨강 / 초록 | GPIO22 / GPIO23 |
+| 2색 LED P2 | 빨강 / 초록 | GPIO12 / GPIO16 |
+| 2색 LED P3 | 빨강 / 초록 | GPIO17 / GPIO27 |
+| 2색 LED P4 | 빨강 / 초록 | GPIO24 / GPIO25 |
 | 2색 LED 공통 | 가운데 다리 | 220~330Ω 저항 → GND (LED마다 1개. 공통 애노드면 3.3V + `LED_COMMON_ANODE = True`) |
 | 출구 차단봉: 360° 연속회전 서보 | 주황 / 빨강 / 갈색 | **GPIO21** 줄 / **5V0 줄 빈 구멍** / GND 줄 |
 | Pi Camera V2.1 (출구) | 리본 케이블 | CSI 포트 |
