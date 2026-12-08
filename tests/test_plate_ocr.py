@@ -166,3 +166,22 @@ def test_인식_실패_사진은_정해진_장수만_남긴다(tmp_path):
     paths = [save_failed(img, f"t{i}", folder=str(tmp_path), keep=3) for i in range(5)]
     assert all(paths) and len(list(tmp_path.glob("*.jpg"))) == 3
     assert save_failed("12가3456", "sim", folder=str(tmp_path)) is None   # SIM 문자열은 저장 안 함
+
+
+def test_영업용_글자면_색을_흰색으로_잘못_봐도_영업용():
+    import plate_ocr as po
+    assert po._kind("서울12바3456", "white") == "영업용"
+    assert po._kind("12배3456", None) == "영업용"
+    assert po._kind("12가3456", "yellow") == "영업용"       # 노란 번호판은 그대로 영업용
+    assert po._kind("12가3456", "white") == "일반"
+    assert po._kind("157나2468", "blue") == "전기차"
+
+
+def test_지역명을_숫자로_읽은_영업용은_지역명_칸을_빼고_다시_읽는다(monkeypatch):
+    import plate_ocr as po
+    monkeypatch.setattr(po, "_drop_region_column", lambda b: b)
+    monkeypatch.setattr(po, "_ocr", lambda b, two_line=False: "12바3456")
+    assert po._fix_region_misread("812바3456", None) == "12바3456"     # '서울' → '8'
+    assert po._fix_region_misread("123가4567", None) == "123가4567"    # 일반 세 자리 번호판은 그대로
+    monkeypatch.setattr(po, "_ocr", lambda b, two_line=False: "")
+    assert po._fix_region_misread("812바3456", None) == "812바3456"    # 다시 읽어도 안 되면 그대로

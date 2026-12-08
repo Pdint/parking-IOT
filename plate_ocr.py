@@ -182,7 +182,12 @@ def find_plate_regions(img, max_regions=3):
         if any(np.abs(corners - f[1]).max() < 15 for f in found):   # 같은 사각형의 안/바깥 윤곽
             continue
         found.append((brightness, corners))
-    found.sort(key=lambda f: -f[0])
+    def contains_other(c):                  # 차 뒷면처럼 안에 다른 후보(번호판)를 품은 큰 사각형
+        poly = c.astype(np.float32).reshape(-1, 1, 2)
+        return any(o is not c and all(cv2.pointPolygonTest(poly, (float(x), float(y)), False) >= 0
+                                      for x, y in o) for _, o in found)
+    # 안쪽(번호판)을 먼저, 그다음 밝은 순. 흰 차 뒷면을 먼저 읽으면 바탕색이 흰색으로 잡힌다
+    found.sort(key=lambda f: (contains_other(f[1]), -f[0]))
     return [c for _, c in found[:max_regions]]
 
 
@@ -337,7 +342,7 @@ def read_plate_info(source):
     if plate is None:
         return {"plate": None, "kind": None, "color": None, "vehicle": None}
     color = plate_color(img, corners)
-    kind = COLOR_KIND.get(color) or kind_from_text(plate)
+    kind = _kind(plate, color)
     return {"plate": plate, "kind": kind, "color": color, "vehicle": guess_vehicle(plate, kind)}
 
 
@@ -346,6 +351,26 @@ def _whole_image_corners(img):
     import numpy as np
     h, w = img.shape[:2]
     return np.array([[0, 0], [w - 1, 0], [w - 1, h - 1], [0, h - 1]], "float32")
+
+
+def _kind(plate, color):
+    """번호판 종류: 하늘색이면 전기차. 바·사·아·자·배는 영업용 번호판에만 있으니 색이 흰색으로 잡혀도 영업용.
+    나머지는 색으로, 색을 모르면 글자로."""
+    if color == "blue":
+        return KIND_EV
+    if kind_from_text(plate) == KIND_BUSINESS:
+        return KIND_BUSINESS
+    return COLOR_KIND.get(color) or KIND_NORMAL
+
+
+def _fix_region_misread(plate, binary):
+    """영업용 한 줄 번호판의 작은 지역명('서울')을 숫자로 읽어 '812바3456'처럼 앞에 숫자가 붙은 경우:
+    지역명 칸을 잘라내고 다시 읽어 두 자리로 나오면 그걸 쓴다."""
+    c = core(plate)
+    if kind_from_text(plate) != KIND_BUSINESS or len(c) != 8:     # 세 자리 + 한글 + 네 자리
+        return plate
+    retry = normalize(_ocr(_drop_region_column(binary)))
+    return retry if retry and len(core(retry)) == 7 and core(retry)[-5:] == c[-5:] else plate
 
 
 def _read_plate_img(img):
@@ -371,6 +396,8 @@ def _read_plate_img(img):
             for text in texts:
                 plate = normalize(text)
                 if plate:
+                    if not mode:
+                        plate = _fix_region_misread(plate, binary)
                     return plate, corners
     return None, None
 
