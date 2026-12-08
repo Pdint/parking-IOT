@@ -109,10 +109,10 @@ def test_뒤바뀐_주차는_출차_때_보정된다():
     w.leave("P2")
     w.run(3)
     r = w.c.handle_exit("11가1111")
-    assert r == {"open": True, "fee": 0, "spot": "P2"}
+    assert r == {"open": True, "spot": "P2"}
     assert w.hw.beeps[-1] == 2
     assert w.c.pm.find("22나2222") == "P1 (추정)"
-    assert w.c.find("2222")[0]["text"] == "P1 (추정) · 0분 · 0원"
+    assert w.c.find("2222")[0]["text"] == "P1 (추정) · 0분"
     assert "correction" in [e["kind"] for e in w.db.events()]
     row = w.db.recent_sessions(1)[0]
     assert row["plate"] == "11가1111" and row["exit_spot"] == "P2" and row["guided_spot"] == "P1"
@@ -221,14 +221,6 @@ def test_등록되지_않은_번호판_출차는_열지_않고_알림():
     assert w.c.handle_exit("77사7777") == {"open": False, "error": "unknown_plate"}
     assert w.c.handle_exit("") == {"open": False, "error": "plate_unreadable"}
     assert [e["kind"] for e in w.db.events()] == ["ocr_fail", "unknown_exit"]
-
-
-def test_요금은_입차_시각부터_계산():
-    w = World()
-    w.enter("12가3456"); w.park("P1")
-    w.clock.t += 31 * 60                             # 31분 주차 → 10분 무료 + 3단위
-    w.leave("P1")
-    assert w.c.handle_exit("12가3456")["fee"] == 1500
 
 
 def test_재시작하면_DB의_미출차_기록을_복원한다():

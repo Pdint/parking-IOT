@@ -16,6 +16,9 @@ def test_관리_화면_페이지(env):
     html = r.get_data(as_text=True)
     assert r.status_code == 200 and "내 차 찾기" in html and "setInterval(refresh, 2000)" in html
     assert 'name="viewport"' in html
+    assert html.index("주차 현황") < html.index("관리자") < html.index("주차 중인 차량")   # 이용자 위, 관리자 아래
+    for gone in ("원'", "won(", "요금", ">알림<", "id=\"alerts\""):
+        assert gone not in html
 
 
 def test_status(env):
@@ -25,33 +28,36 @@ def test_status(env):
     assert s["free"] == 2 and s["total"] == 3
     assert [(p["name"], p["led"]) for p in s["spots"]] == [
         ("P1", "red"), ("P2", "green"), ("P3", "green"), ("P4", "orange")]
-    assert s["spots"][0]["plates"] == ["12가3456"]
-    assert s["cars"][0]["text"] == "P1 · 0분 · 0원"
-    assert s["recent"][0]["plate"] == "12가3456" and s["alerts"] == []
+    assert "plates" not in s["spots"][0]                  # 칸에 어떤 차가 있는지는 이용자 화면에 안 보낸다
+    assert [p["occupied"] for p in s["spots"]] == [True, False, False, False]
+    car = s["cars"][0]
+    assert car["text"] == "P1 · 0분" and "fee" not in car
+    assert (car["guided"], car["spot"], car["candidates"]) == ("P1", "P1", ["P1"])
+    assert s["recent"][0]["plate"] == "12가3456"
+    assert "alerts" not in s and "demo_fee" not in s
 
 
 def test_exit_API(env):
     w, client = env
     w.enter("12가3456"); w.park("P1"); w.leave("P1")
     r = client.post("/api/exit", json={"plate": "12가3456"}).get_json()
-    assert r == {"open": True, "fee": 0, "spot": "P1"}
+    assert r == {"open": True, "spot": "P1"}
     r = client.post("/api/exit", json={"plate": "12가3456"}).get_json()   # 이미 나간 차
     assert r["open"] is False
-    s = client.get("/api/status").get_json()
-    assert s["alerts"][0]["kind"] == "unknown_exit"
+    assert w.db.events(alerts_only=True)[0]["kind"] == "unknown_exit"   # 기록은 남는다 (화면 알림만 없앰)
     assert client.post("/api/exit", json={}).get_json()["open"] is False
 
 
-def test_exit_API로_보정_결과가_알림에_나온다(env):
+def test_보정_결과와_후보_칸이_차량_목록에_나온다(env):
     w, client = env
     w.enter("11가1111"); w.enter("22나2222")
     w.park("P2"); w.park("P1"); w.leave("P2")
     assert client.post("/api/exit", json={"plate": "11가1111"}).get_json()["spot"] == "P2"
     s = client.get("/api/status").get_json()
-    assert s["cars"][0]["where"] == "P1 (추정)"
-    assert any("자동 보정" in a["message"] for a in s["alerts"])
+    car = s["cars"][0]
+    assert car["where"] == "P1 (추정)" and (car["guided"], car["status"], car["candidates"]) == ("P2", "추정", ["P1"])
     found = client.get("/api/find?last4=2222").get_json()
-    assert found["cars"][0]["text"] == "P1 (추정) · 0분 · 0원"
+    assert found["cars"][0]["text"] == "P1 (추정) · 0분"
 
 
 def test_find_입력_검사(env):

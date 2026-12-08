@@ -1,8 +1,7 @@
-"""설정 모음: 핀, 칸, 요금, 네트워크. 값은 여기서만 바꾸면 된다.
+"""설정 모음: 핀, 칸, 네트워크. 값은 여기서만 바꾸면 된다.
 
 환경변수로 덮어쓸 수 있는 것
   PARKING_SIM=1/0     SIM 모드 강제 (기본: 라즈베리파이가 아니면 SIM)
-  PARKING_DEMO=1      요금 데모 배율(1분을 10분처럼)
   MAIN_PI_HOST=...    파이 #1 주소 (파이 #2 카메라·LCD 노드에서 사용)
 """
 import os
@@ -108,11 +107,6 @@ PARK_TIMEOUT_SEC = 180                    # 입차 후 주차까지 최대 시�
 RELOCATE_WINDOW_SEC = 15                  # 칸을 비우고 다른 칸으로 옮겨 설 때까지 최대 시간(초)
 LCD_HOLD_SEC = 8                          # 안내 문구 유지 시간
 
-# ── 요금 ─────────────────────────────────────────────
-FEE_FREE_MIN = 10                         # 기본 무료(분)
-FEE_UNIT_MIN = 10                         # 과금 단위(분)
-FEE_PER_UNIT = 500                        # 단위당 요금(원)
-FEE_DEMO_SCALE = 10 if _env_flag("PARKING_DEMO", False) else 1   # 10이면 1분을 10분처럼
 
 # ── 네트워크 ──────────────────────────────────────────
 MAIN_PI_HOST = os.environ.get("MAIN_PI_HOST", "192.168.43.10")   # 파이 #1 주소

@@ -23,7 +23,7 @@ def test_입차_다른칸_주차_출차_보정(world):
     assert "P2 주차" in cmd("park 11가1111 P2")
     assert "P1 주차" in cmd("park 22나2222 p1")
     assert "P2" in cmd("leave 11가1111")
-    assert cmd("exit 11가1111") == "11가1111 출차: 비워진 칸 P2 · 요금 0원"
+    assert cmd("exit 11가1111") == "11가1111 출차: 비워진 칸 P2"
     out = cmd("status")
     assert "22나2222: P1 (추정)" in out and "자동 보정: 22나2222 -> P1" in out
 

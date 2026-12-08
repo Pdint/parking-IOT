@@ -115,7 +115,7 @@ def test_출구는_파이1이_직접_찍고_요금_계산_후_연다():
     w.hw.camera_source = "12가3456"
     w.hw.gate_state = True
     w.settle()
-    assert w.hw.gate_is_open and w.c.last_exit["spot"] == "P1" and w.c.last_exit["fee"] == 0
+    assert w.hw.gate_is_open and w.c.last_exit["spot"] == "P1" and "fee" not in w.c.last_exit
     assert "12가3456" not in w.c.pm.records and w.hw.beeps[-1] == 2
     w.hw.gate_state = False
     w.run(1.5)

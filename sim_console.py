@@ -146,16 +146,20 @@ class SimWorld:
         r = c.last_exit
         self._pass_gate("gate")
         if r.get("open"):
-            return f"{r['plate']} 출차: 비워진 칸 {r['spot']} · 요금 {r['fee']:,}원{note}"
+            return f"{r['plate']} 출차: 비워진 칸 {r['spot']}{note}"
         return f"출차 거절: {r.get('error')} → 관리 화면에 알림{note}"
 
     def status(self):
         s = self.controller.status()
         lines = ["칸   센서   LED         기록(시스템)        실제"]
         real = {v: k for k, v in self.actual.items()}
+        by_spot = {}                                  # 웹 status에는 칸별 번호판이 없어서 기록에서 직접 모은다
+        for plate, car in self.controller.pm.records.items():
+            if car.spot:
+                by_spot.setdefault(car.spot, []).append(plate)
         for p in s["spots"]:
             lines.append(f"{p['name']}   {'있음' if p['occupied'] else '없음'}   {p['led']:<10}  "
-                         f"{', '.join(p['plates']) or '-':<18}  {real.get(p['name'], '-')}")
+                         f"{', '.join(by_spot.get(p['name'], [])) or '-':<18}  {real.get(p['name'], '-')}")
         for n in (1, 2):
             a, b = self.entry_hw.lcd[n]
             lines.append(f"LCD{n} [{a:<16}|{b:<16}]")
@@ -167,7 +171,7 @@ class SimWorld:
             lines.append(f"  {c['plate']}: {c['text']}")
         if s["reservations"]:
             lines.append("예약: " + ", ".join(s["reservations"]))
-        for a in s["alerts"][:5]:
+        for a in self.db.events(5, alerts_only=True):
             lines.append(f"  ! {a['message']}")
         return "\n".join(lines)
 

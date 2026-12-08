@@ -1,30 +1,6 @@
-import pytest
-
-from db import DB, calc_fee, format_duration
+from db import DB, format_duration
 
 MIN = 60
-
-
-@pytest.mark.parametrize("minutes, fee", [
-    (0, 0), (9, 0), (10, 0),            # 기본 10분 무료
-    (10.01, 500), (20, 500),            # 이후 10분당 500원 (올림)
-    (20.5, 1000), (30, 1000), (72, 3500),
-])
-def test_요금_계산(minutes, fee):
-    assert calc_fee(minutes * MIN, scale=1) == fee
-
-
-def test_데모_배율은_1분을_10분처럼_계산():
-    assert calc_fee(1 * MIN, scale=10) == 0          # 1분 → 10분: 무료
-    assert calc_fee(2 * MIN, scale=10) == 500        # 2분 → 20분
-    assert calc_fee(7 * MIN, scale=10) == 3000       # 7분 → 70분
-
-
-def test_요금_규칙은_config에서_바꿀_수_있다(monkeypatch):
-    import config
-    monkeypatch.setattr(config, "FEE_FREE_MIN", 0)
-    monkeypatch.setattr(config, "FEE_PER_UNIT", 1000)
-    assert calc_fee(15 * MIN, scale=1) == 2000
 
 
 def test_주차_시간_표시():
@@ -36,10 +12,10 @@ def test_입출차_기록():
     db = DB(":memory:")
     db.record_enter("12가3456", "P1", 100)
     assert db.open_session("12가3456")["guided_spot"] == "P1"
-    db.record_exit("12가3456", "P2", 700, 500)
+    db.record_exit("12가3456", "P2", 700)
     assert db.open_session("12가3456") is None and db.open_sessions() == []
     row = db.recent_sessions()[0]
-    assert (row["exit_spot"], row["fee"], row["exit_ts"]) == ("P2", 500, 700)
+    assert (row["exit_spot"], row["exit_ts"]) == ("P2", 700) and "fee" not in row
 
 
 def test_예약_등록과_삭제():

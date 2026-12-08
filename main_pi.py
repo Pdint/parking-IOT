@@ -13,7 +13,7 @@ import time
 import allocator
 import config
 from arrival_tracker import ArrivalTracker, Move
-from db import DB, calc_fee, format_duration
+from db import DB, format_duration
 from hardware import CAR, ERROR, Gate, classify_mm, make_main_hardware
 from parking_logic import ESTIMATED, UNKNOWN, ParkingManager
 from plate_ocr import KINDS, guess_vehicle, kind_from_text, normalize, read_plate, same_plate
@@ -337,15 +337,13 @@ class Controller:
             self.arrivals.on_exit(plate, spot)
             for line in self.pm.logs[before:]:
                 self._alert("sensor" if "센서 확인" in line else "correction", line, now)
-            session = self.db.open_session(plate)
-            fee = calc_fee(now - session["enter_ts"]) if session else 0
-            self.db.record_exit(plate, spot, now, fee)
+            self.db.record_exit(plate, spot, now)
             self.vans.discard(plate)
             if self.reserved_assigned == plate:
                 self.reserved_assigned = None
             self.hw.beep(2)
             self._refresh_outputs(now)
-            return {"open": True, "fee": fee, "spot": spot}
+            return {"open": True, "spot": spot}
 
     # ── 관리 화면용 ────────────────────────────────────
     def open_entry_gate(self):
@@ -361,17 +359,19 @@ class Controller:
     def _car_info(self, plate, now):
         session = self.db.open_session(plate)
         seconds = now - session["enter_ts"] if session else 0
-        fee = calc_fee(seconds)
         where = self.pm.find(plate)
         car = self.pm.records.get(plate)
         spot = car.spot if car else None
+        # 이 차가 있을 수 있는 칸: 확정·추정이면 그 칸 하나, 미확정이면 후보 여러 개
+        candidates = [spot] if spot else list(car.candidates if car else [])
         zone = ("예약석" if spot == config.RESERVED_SPOT else "일반 주차구역") if spot else "위치 확인 중"
         kind = (session or {}).get("plate_kind") or kind_from_text(plate)
         vehicle = (session or {}).get("vehicle_type") or guess_vehicle(plate, kind)
         return {"plate": plate, "kind": kind, "vehicle": vehicle, "where": where, "zone": zone,
-                "seconds": int(seconds),
-                "duration": format_duration(seconds), "fee": fee,
-                "text": f"{where} · {format_duration(seconds)} · {fee:,}원"}
+                "guided": (session or {}).get("guided_spot"), "spot": spot,
+                "status": car.status if car else None, "candidates": candidates,
+                "seconds": int(seconds), "duration": format_duration(seconds),
+                "text": f"{where} · {format_duration(seconds)}"}
 
     def find(self, query):
         """내 차 찾기. query는 뒷자리 숫자 4자리('3456') 또는 정규화된 차량 번호('12가3456').
@@ -390,14 +390,11 @@ class Controller:
             occ = self.occupied()
             colors = allocator.led_colors(occ, self._van_expected(), self.violation)
             cars = [self._car_info(p, now) for p in sorted(self.pm.records)]
-            by_spot = {}
-            for plate, car in self.pm.records.items():
-                if car.spot:
-                    by_spot.setdefault(car.spot, []).append(plate)
             return {
                 "now": now,
+                # 이용자 화면용이라 칸에 어떤 차가 있는지(번호판)는 넣지 않는다
                 "spots": [{"name": s, "occupied": occ[s], "led": colors[s],
-                           "reserved": s == config.RESERVED_SPOT, "plates": by_spot.get(s, []),
+                           "reserved": s == config.RESERVED_SPOT,
                            "sensor_error": s in self.sensor_errors}
                           for s in config.SPOTS],
                 "free": allocator.free_general(occ, self.general_inside()),
@@ -413,9 +410,7 @@ class Controller:
                 "violation": self.violation,
                 "cars": cars,
                 "recent": self.db.recent_sessions(10),
-                "alerts": self.db.events(10, alerts_only=True),
                 "reservations": self.db.reservations(),
-                "demo_fee": config.FEE_DEMO_SCALE != 1,
             }
 
 

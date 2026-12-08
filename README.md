@@ -11,18 +11,18 @@ Python 3.9 이상에서 동작한다 (라즈베리파이 OS Bullseye 기본 파�
 [파이 #2  entry_pi.py]  GrovePi │  요청이 있으면 입구 카메라로 찍고 OCR → POST /api/entry {plate, seq}
    LCD1(GrovePi I2C)·LCD2(I2C 3번) ←┤  파이 #1이 칸 배정 → 입구 차단봉 '열기' 결정, LCD 문구 결정
    서보 2개·부저 ←────────────┘  gates = {entry, exit}, beeps = [횟수]: 파이 #2가 그대로 서보 2개·부저를 움직인다
-[파이 #1]  출구 센서 → 출구 카메라 OCR → 위치 사후 보정 + 요금 + DB → 출구 차단봉 '열기' 결정 (파이 #2의 360° 서보가 다음 동기화에 연다)
+[파이 #1]  출구 센서 → 출구 카메라 OCR → 위치 사후 보정 + DB → 출구 차단봉 '열기' 결정 (파이 #2의 360° 서보가 다음 동기화에 연다)
 ```
 
 | 파일 | 역할 |
 |---|---|
-| `config.py` | 핀, 칸 목록, 예약석, 요금 규칙, T(30초), 파이 #1 주소, SIM 여부 |
+| `config.py` | 핀, 칸 목록, 예약석, T(30초), 파이 #1 주소, SIM 여부 |
 | `parking_logic.py` | 위치 기록 + 출차 시 사후 보정 (기존 파일 그대로) |
 | `arrival_tracker.py` | 주차 시점 추정: 칸 센서가 켜질 때 누가 세웠는지 추정 (순수 로직) |
 | `allocator.py` | 빈칸 배정, LED 색, LCD 문구 (순수 로직) |
 | `plate_ocr.py` | 사진 → 번호판 (OpenCV + Tesseract kor) |
 | `hardware.py` | 센서·서보(180°/360°)·LED·LCD·부저·카메라, SIM/실제 구현(파이 #1 `MainHardware`, 파이 #2 `EntryHardware`), 차단기 타이밍 |
-| `db.py` | SQLite: 입출차 기록, 요금, 예약, 이벤트 로그 |
+| `db.py` | SQLite: 입출차 기록, 예약, 이벤트 로그 |
 | `main_pi.py` | 파이 #1 메인 루프(`Controller`): 센서·LED, 차단봉 2개를 언제 열고 닫을지, 입구 촬영 요청, 출구 |
 | `web.py` | Flask 관리 화면 + API |
 | `entry_pi.py` | 파이 #2 입구 카메라·LCD·차단봉 서보 노드 |
@@ -60,7 +60,6 @@ sim> status
 - 이미지 OCR까지 노트북에서 해 보려면 Tesseract와 한국어 데이터를 설치한다
   (우분투: `sudo apt install tesseract-ocr tesseract-ocr-kor`, 맥: `brew install tesseract tesseract-lang`,
   윈도우: UB Mannheim 설치 파일에서 Korean 선택).
-- 요금 데모 배율(1분을 10분처럼): `PARKING_DEMO=1 python3 sim_console.py`
 
 ### 테스트
 
@@ -236,6 +235,10 @@ cd parking && MAIN_PI_HOST=<파이1 주소> ~/parking-venv/bin/python entry_pi.p
 ```
 
 관리 화면은 같은 핫스팟에 연결된 휴대폰에서 `http://<파이1 주소>:5000`.
+화면은 위쪽 **이용자**(주차 현황, 내 차 찾기)와 아래쪽 **관리자**(주차 중인 차량·배정/후보 칸, 최근 입출차, 예약 목록, 수동 조작)로 나뉜다.
+주차 현황은 가운데 섬의 2행 2열(위 P1 P2 / 아래 P3 P4, 가운데 LED 벽, 오른쪽 입구 → 왼쪽 출구)이고,
+빈 칸은 기본 모양, 사용 중인 칸은 빨강으로만 표시한다(어떤 차인지는 이용자 화면에 보이지 않음).
+예약석(P4)을 누르면 들어올 차의 번호를 받아 예약한다.
 파이에서도 `PARKING_SIM=1`을 주면 SIM으로 돈다(부품 연결 전 네트워크만 확인할 때 유용).
 
 API: `GET /api/status`, `POST /api/entry/sync {}` → `{"capture", "lcd1", "lcd2", "gates": {"entry", "exit"}, "beeps": [횟수]}`,
@@ -316,6 +319,6 @@ API: `GET /api/status`, `POST /api/entry/sync {}` → `{"capture", "lcd1", "lcd2
 |---|---|---|
 | A. 하드웨어/배선 | 모형 제작, 배선, 센서 감도·서보 각도 조정, `hardware.py`의 Real* 확인, 6번 체크리스트 | `hardware.py`, `config.py` |
 | B. 카메라·OCR·파이 #2 | 카메라 설치·초점, 번호판 인쇄, 실제 사진으로 정확도 측정·전처리 조정, 파이 #2 설정과 네트워크 | `plate_ocr.py`, `entry_pi.py`, `tests/plates/` |
-| C. 로직·DB·웹·통합 | 배정·보정·요금 규칙, 관리 화면, 테스트 유지, SIM 시연 시나리오 준비, 최종 통합 | `allocator.py`, `arrival_tracker.py`, `parking_logic.py`, `main_pi.py`, `db.py`, `web.py`, `sim_console.py` |
+| C. 로직·DB·웹·통합 | 배정·보정 규칙, 관리 화면, 테스트 유지, SIM 시연 시나리오 준비, 최종 통합 | `allocator.py`, `arrival_tracker.py`, `parking_logic.py`, `main_pi.py`, `db.py`, `web.py`, `sim_console.py` |
 
 부품이 도착하기 전에는 A·B도 SIM으로 흐름을 익히고, 통합 때는 `PARKING_SIM=1`로 네트워크부터 확인한 뒤 부품을 하나씩 붙인다.

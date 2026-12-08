@@ -1,5 +1,4 @@
-"""SQLite 저장소: 입출차 기록, 요금, 예약, 이벤트 로그"""
-import math
+"""SQLite 저장소: 입출차 기록, 예약, 이벤트 로그"""
 import sqlite3
 import threading
 import time
@@ -17,8 +16,7 @@ CREATE TABLE IF NOT EXISTS sessions (
     plate_kind TEXT,           -- 번호판 종류: 일반 / 영업용 / 전기차 (바탕색으로 판별)
     vehicle_type TEXT,         -- 추정 차량: 택시 / 버스 / 택배 화물차 / 렌터카 / 전기 승용차 / 승용차 ...
     enter_ts REAL NOT NULL,
-    exit_ts REAL,
-    fee INTEGER
+    exit_ts REAL
 );
 CREATE TABLE IF NOT EXISTS reservations (
     plate TEXT PRIMARY KEY,
@@ -33,19 +31,6 @@ CREATE TABLE IF NOT EXISTS events (
 """
 
 ALERT_KINDS = ("correction", "violation", "ocr_fail", "unknown_exit", "sensor")
-
-
-def calc_fee(seconds, scale=None):
-    """주차 시간(초) → 요금(원). 기본 무료 시간 이후 단위 시간마다 올림 과금.
-
-    scale: 데모 배율. 10이면 실제 1분을 10분처럼 계산한다.
-    """
-    scale = config.FEE_DEMO_SCALE if scale is None else scale
-    minutes = max(0.0, seconds) / 60 * scale
-    over = minutes - config.FEE_FREE_MIN
-    if over <= 0:
-        return 0
-    return math.ceil(over / config.FEE_UNIT_MIN) * config.FEE_PER_UNIT
 
 
 def format_duration(seconds):
@@ -90,9 +75,9 @@ class DB:
     def open_sessions(self):
         return self._all("SELECT * FROM sessions WHERE exit_ts IS NULL ORDER BY id")
 
-    def record_exit(self, plate, exit_spot, ts, fee):
-        self._run("UPDATE sessions SET exit_ts=?, exit_spot=?, fee=? WHERE plate=? AND exit_ts IS NULL",
-                  (ts, exit_spot, fee, plate))
+    def record_exit(self, plate, exit_spot, ts):
+        self._run("UPDATE sessions SET exit_ts=?, exit_spot=? WHERE plate=? AND exit_ts IS NULL",
+                  (ts, exit_spot, plate))
 
     def recent_sessions(self, limit=10):
         return self._all("SELECT * FROM sessions ORDER BY COALESCE(exit_ts, enter_ts) DESC, id DESC "
