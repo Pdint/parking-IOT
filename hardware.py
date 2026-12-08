@@ -815,6 +815,10 @@ if __name__ == "__main__":
         pick = [only[a] for a in sys.argv if a in only]
         gates = [g for g in gates if not pick or g in pick]
         print(f"파이 #{pi}에 달린 차단봉: {', '.join(gates) or '없음'}")
+        print(f"  읽은 설정 파일: {config.__file__}")
+        print(f"  입구 {config.ENTRY_SERVO_KIND} 핀 GPIO{config.PIN_ENTRY_SERVO} 각도 {config.SERVO_CLOSED_ANGLE}→{config.SERVO_OPEN_ANGLE}")
+        print(f"  출구 {config.EXIT_SERVO_KIND} 핀 GPIO{config.PIN_EXIT_SERVO} "
+              f"SPEED={config.SERVO360_SPEED} OPEN_SEC={config.SERVO360_OPEN_SEC} DIRECTION={config.SERVO360_DIRECTION}")
         if pi == 1:
             hw = RealMainHardware(camera=False) if not config.SIM else SimMainHardware()
             ops = {"입구": (hw.entry_open, hw.entry_close), "출구": (hw.gate_open, hw.gate_close)}
@@ -824,8 +828,9 @@ if __name__ == "__main__":
                    "출구": (lambda: hw.set_gates(False, True), lambda: hw.set_gates(False, False))}
         for name in gates:
             op, cl = ops[name]
-            print(f"{name} 차단봉 열기"); op(); time.sleep(2)
-            print(f"{name} 차단봉 닫기"); cl(); time.sleep(2)
+            wait = max(2.0, config.SERVO360_OPEN_SEC + 1.0)
+            print(f"{name} 차단봉 열기"); op(); time.sleep(wait)
+            print(f"{name} 차단봉 닫기"); cl(); time.sleep(wait)
         hw.close()
     elif "--beep" in sys.argv:
         hw = RealEntryHardware(camera=False) if not config.SIM else SimEntryHardware()
