@@ -7,6 +7,7 @@
 라즈베리파이 없이도 테스트할 수 있다.
 """
 from dataclasses import dataclass, field
+from typing import Optional
 
 GUIDED = "안내"      # 입차 때 안내한 칸 (아직 검증 안 됨)
 ESTIMATED = "추정"   # 사후 보정으로 정해진 칸
@@ -16,7 +17,7 @@ UNKNOWN = "미확정"   # 후보가 여러 개라 정하지 못함
 @dataclass
 class Car:
     plate: str
-    spot: str | None
+    spot: Optional[str]
     status: str = GUIDED
     candidates: list = field(default_factory=list)
 

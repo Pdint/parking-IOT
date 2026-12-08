@@ -18,12 +18,13 @@ parking_logic.py의 사후 보정은 다른 차의 출차를 계기로만 일어
    이 경우 그 차가 출구에 도착할 때 사후 보정이 다시 바로잡는다.
 """
 from dataclasses import dataclass, field
+from typing import Optional
 
 
 @dataclass
 class Resolution:
     plate: str
-    spot: str | None                 # 추정한 칸. None이면 미확정
+    spot: Optional[str]                 # 추정한 칸. None이면 미확정
     guided: str                      # 입차 때 안내한 칸
     candidates: list = field(default_factory=list)
 

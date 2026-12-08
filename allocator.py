@@ -1,5 +1,6 @@
 """빈칸 배정, LED 색, LCD 문구 결정 (순수 로직 - 하드웨어/DB를 모른다)"""
 from dataclasses import dataclass
+from typing import Optional
 
 import config
 
@@ -10,7 +11,7 @@ OK, FULL, RESERVED_BUSY = "ok", "full", "reserved_busy"
 
 @dataclass
 class Assignment:
-    spot: str | None
+    spot: Optional[str]
     reason: str = OK
 
 
