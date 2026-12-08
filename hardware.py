@@ -561,9 +561,20 @@ class _RealCamera:
         # picamera2의 "RGB888"은 메모리상 BGR 순서라 OpenCV에 그대로 넘길 수 있다
         # 초점: V2.1은 먼 곳에 맞춰져 나와서 미니어처 거리(약 11cm)는 렌즈를 돌려 맞춰야 한다
         size = tuple(size or getattr(config, "CAMERA_SIZE", (1640, 1232)))
-        self._cam.configure(self._cam.create_still_configuration(
-            main={"size": size, "format": "RGB888"}))
+        # 센서 전체 화각을 쓰는 모드로 고정한다 (1920x1080 같은 모드는 가운데만 잘라서 화면이 좁아진다)
+        full = (3280, 2464) if size[0] > 1640 or size[1] > 1232 else (1640, 1232)
+        try:
+            cfg = self._cam.create_still_configuration(main={"size": size, "format": "RGB888"},
+                                                       raw={"size": full})
+            self._cam.configure(cfg)
+        except Exception:  # noqa: BLE001 - 다른 카메라 모듈이면 기본 모드로
+            self._cam.configure(self._cam.create_still_configuration(
+                main={"size": size, "format": "RGB888"}))
         self._cam.start()
+        try:                                              # 디지털 줌 없이 센서 전체
+            self._cam.set_controls({"ScalerCrop": self._cam.camera_properties["ScalerCropMaximum"]})
+        except Exception:  # noqa: BLE001
+            pass
 
     def capture(self):
         return self._cam.capture_array()
