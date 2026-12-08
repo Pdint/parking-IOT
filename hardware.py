@@ -759,7 +759,7 @@ if __name__ == "__main__":
     # 파이 #1에서: python3 hardware.py --sensors  → 센서 6개를 0.5초마다 찍는다
     #              python3 hardware.py --leds     → LED 4개: 칸마다 빨강·초록 하나씩, 그다음 전체 색 바꾸기
     # python3 hardware.py --gates   → 이 파이에 달린 차단봉을 열고 닫아 본다 (각도·360° 시간 맞추기)
-    #   파이 #1: --gates 1 (지금은 출구 360°) / 파이 #2: --gates 2 (지금은 입구 180°). 숫자를 안 주면 2
+    #   파이 #2: --gates 2 (입구 180° + 출구 360°), 하나만: --gates 2 entry / --gates 2 exit. 숫자를 안 주면 2
     #              python3 hardware.py --beep     → 부저를 1번, 2번, 3번 울려 본다
     #              python3 hardware.py --lcd      → LCD 2개에 실제 문구를 차례로 띄워 본다 (배경색도)
     import sys
@@ -811,6 +811,9 @@ if __name__ == "__main__":
     elif "--gates" in sys.argv:
         pi = 1 if "1" in sys.argv[sys.argv.index("--gates") + 1:] else 2
         gates = [name for name, p in (("입구", config.ENTRY_SERVO_PI), ("출구", config.EXIT_SERVO_PI)) if p == pi]
+        only = {"entry": "입구", "exit": "출구"}
+        pick = [only[a] for a in sys.argv if a in only]
+        gates = [g for g in gates if not pick or g in pick]
         print(f"파이 #{pi}에 달린 차단봉: {', '.join(gates) or '없음'}")
         if pi == 1:
             hw = RealMainHardware(camera=False) if not config.SIM else SimMainHardware()
@@ -853,7 +856,7 @@ if __name__ == "__main__":
     else:
         print("사용법 (파이 #1): python3 hardware.py --sensors   센서 6개 확인\n"
               "                 python3 hardware.py --leds      LED 4개 확인\n"
-              "                 python3 hardware.py --gates 1   파이 #1 차단봉(출구 360°) 열고 닫기\n"
-              "       (파이 #2): python3 hardware.py --gates 2   파이 #2 차단봉(입구 180°) 열고 닫기\n"
+              "       (파이 #2): python3 hardware.py --gates 2   차단봉 2개(입구 180°, 출구 360°) 열고 닫기\n"
+              "                  python3 hardware.py --gates 2 exit   출구만 (entry = 입구만)\n"
               "                  python3 hardware.py --beep      Grove 부저 울리기\n"
               "                  python3 hardware.py --lcd       LCD 2개 문구·배경색 확인")

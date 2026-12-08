@@ -29,14 +29,15 @@ GENERAL_SPOTS = ["P1", "P2", "P3"]        # 배정 순서 (가운데 2x2 배치:
 RESERVED_SPOT = "P4"                      # 13인승 대형차 전용 예약석
 SPOTS = GENERAL_SPOTS + [RESERVED_SPOT]
 
-# ── 파이 #1 핀 (BCM 번호) : 적외선 센서 6 + 2색 LED 4 + 출구 차단봉 서보(360°) + 출구 카메라 ──
+# ── 파이 #1 핀 (BCM 번호) : 적외선 센서 6 + 2색 LED 4 + 출구 카메라 ──
 # 입구 차단봉 서보와 부저는 파이 #2에 있다 (아래 파이 #2 절). 파이 #1은 열고 닫을지·울릴지 정해서 보낸다.
 PIN_SPOT_SENSORS = {"P1": 5, "P2": 6, "P3": 13, "P4": 19}
 PIN_ENTRY_SENSOR = 4
 PIN_EXIT_SENSOR = 26
 # 차단봉 서보를 어느 파이에 달았나 (1 또는 2)와 그 파이의 BCM 핀. 옮기면 여기 두 줄만 바꾼다
-EXIT_SERVO_PI = 1
-PIN_EXIT_SERVO = 21                       # 파이 #1: T-Cobbler GPIO21 줄 (빨강 → 5V0 줄, 갈색 → GND 줄)
+EXIT_SERVO_PI = 2
+PIN_EXIT_SERVO = 13                       # 파이 #2: 33번 핀 (빨강 → 4번 핀 5V, 갈색 → 34번 핀 GND)
+# 출구 서보를 파이 #1에 달려면 EXIT_SERVO_PI = 1, PIN_EXIT_SERVO = 21 (T-Cobbler GPIO21 줄, 빨강 → 5V0 줄)
 # 칸마다 2색 LED(다리 3개) 1개: (빨강 핀, 초록 핀)
 # 초록 = 빈칸, 빨강 = 사용중, 주황(둘 다) = 예약석 대기, 빨강 깜빡 = 무단 주차
 # 단색 LED 1개만 쓰면 {"P1": 17, ...}처럼 숫자 하나 (켜짐 = 빈칸, 깜빡임으로 나머지 구분)
@@ -47,13 +48,12 @@ LED_COMMON_ANODE = False
 # 주황이 빨강처럼 보이면 더 낮추고, 노랑/초록처럼 보이면 올린다
 LED_ORANGE_RED = 0.3
 
-# ── 파이 #2 (GrovePi) : LCD 2 (GrovePi I2C 포트) + 입구 카메라 + 입구 차단봉 서보(180°) + Grove 부저 ──
+# ── 파이 #2 (GrovePi) : LCD 2 + 입구 카메라 + 차단봉 서보 2개(입구 180°, 출구 360°) + Grove 부저 ──
 # 서보 신호는 GrovePi가 덮지 않고 남은 파이 핀(27~40번)에, 전원은 GrovePi 위로 올라온 핀에 꽂는다
-#   전원 5V = 2번 또는 4번 핀(GrovePi 위), GND = 6번 핀(GrovePi 위) 또는 34·39번 핀(파이 쪽)
+#   입구: 신호 32번, 5V 2번, GND 6번 / 출구: 신호 33번, 5V 4번, GND 34번
 # GrovePi가 쓰는 핀(3·5번 I2C, 8·10번 시리얼, 19·21·23·24·26번 SPI)은 피한다
 ENTRY_SERVO_PI = 2
 PIN_ENTRY_SERVO = 12                      # 파이 #2: 32번 핀 (파이 쪽 노출 핀)
-# 출구 서보를 다시 파이 #2에 달려면 위 EXIT_SERVO_PI = 2, PIN_EXIT_SERVO = 13 (33번 핀)
 # 서보 종류: "angle" = 180° 서보(SG90, 각도로 열고 닫음) / "continuous" = 360° 연속회전 서보(시간으로)
 ENTRY_SERVO_KIND = "angle"
 EXIT_SERVO_KIND = "continuous"
@@ -71,6 +71,7 @@ LCD_TYPE = "grove_rgb"
 # Grove RGB LCD는 주소를 못 바꿔서 두 개를 같은 버스에 꽂으면 충돌한다 → 버스를 나눈다
 #   LCD1 = GrovePi I2C 포트 (1번 버스)
 #   LCD2 = 파이 쪽 노출 핀으로 만든 소프트웨어 I2C 3번 버스 (29번 핀 GPIO5 = SDA, 31번 핀 GPIO6 = SCL)
+#          전원은 GrovePi D4 포트에 꽂은 Grove-암 케이블의 빨강(5V)·검정(GND) (2·4번 5V 핀은 서보가 씀)
 #          /boot/config.txt 에 dtoverlay=i2c-gpio,bus=3,i2c_gpio_sda=5,i2c_gpio_scl=6 (install_pi.sh 2가 넣어 줌)
 LCD1_BUS = 1
 LCD2_BUS = 3

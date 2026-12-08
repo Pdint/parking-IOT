@@ -153,8 +153,8 @@ def test_입구_서보는_파이2가_파이1_명령을_따라_움직인다():
     assert not w.hw.entry_is_open and not w.ehw.entry_gate_open   # 다음 동기화에서 닫힘
 
 
-def test_출구_서보는_파이1에서_바로_움직이고_파이2는_건드리지_않는다():
-    assert config.EXIT_SERVO_PI == 1
+def test_출구_서보는_파이1에서_바로_움직이고_파이2는_건드리지_않는다(monkeypatch):
+    monkeypatch.setattr(config, "EXIT_SERVO_PI", 1)
     w = World()
     w.enter("12가3456"); w.park("P1"); w.leave("P1")
     w.hw.camera_source, w.hw.gate_state = "12가3456", True
@@ -174,6 +174,10 @@ def test_관리_화면에서_연_입구_차단봉도_파이2가_연다():
     assert w.ehw.entry_gate_open
     w.run(config.GATE_TIMEOUT + 1)
     assert not w.ehw.entry_gate_open
+
+
+def test_출구_서보는_파이2에_달려_있다():
+    assert config.EXIT_SERVO_PI == 2 and config.PIN_EXIT_SERVO == 13
 
 
 def test_출구_서보를_파이2에_달아도_동작한다(monkeypatch):
