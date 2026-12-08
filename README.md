@@ -31,7 +31,7 @@ Python 3.9 이상에서 동작한다 (라즈베리파이 OS Bullseye 기본 파�
 
 ## 1. 노트북에서 SIM 실행
 
-Python 3.10 이상.
+Python 3.9 이상.
 
 ```bash
 pip install -r requirements.txt
