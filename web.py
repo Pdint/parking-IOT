@@ -180,6 +180,7 @@ PAGE = """<!doctype html>
   <div class="legend"><span><i></i>빈 칸</span><span><i class="busy"></i>사용 중</span>
     <span><i class="rsv"></i>예약석 (눌러서 예약)</span></div>
   <p class="free"><span id="free"></span><small>일반석 빈자리</small></p>
+  <div class="sub" id="held" style="display:none;white-space:normal">예약석에 다른 차가 있어서, 곧 올 예약 차량을 위해 일반석 1칸을 남겨 둬요</div>
   <div class="rsvbox" id="rsvBox">
     <b id="rsvTitle">예약석 예약</b>
     <div class="sub" id="rsvHelp" style="margin:4px 0 8px;white-space:normal">들어올 차의 번호를 적으면 그 차가 오면 예약석으로 안내해요</div>
@@ -283,6 +284,7 @@ async function refresh() {
   });
   const wall = el('div', null, 'wall'); box.append(wall);
   $('free').textContent = s.free + ' / ' + s.total;
+  $('held').style.display = s.held_for_reservation ? 'block' : 'none';
   $('rsvSpot').textContent = rsvSpot;
   $('lcd').textContent = 'LCD1: ' + s.lcd1.join(' | ') + '  ·  LCD2: ' + s.lcd2.join(' | ');
   const occ = Object.fromEntries(s.spots.map(p => [p.name, p.occupied]));
@@ -300,7 +302,7 @@ async function refresh() {
 function showRsvState() {                        // 예약은 한 대만: 이미 있으면 입력칸을 숨긴다
   $('rsvForm').style.display = rsvTaken ? 'none' : 'flex';
   $('rsvHelp').textContent = rsvTaken
-    ? '이미 예약된 차량이 있어요 (' + hhmm(rsvTaken.created_ts) + ' 예약). 그 차가 예약석을 쓰고 나가거나 예약석으로 가지 않으면 다시 예약할 수 있어요'
+    ? '이미 예약된 차량이 있어요 (' + hhmm(rsvTaken.created_ts) + ' 예약). 그 차가 들어오면 다시 예약할 수 있어요'
     : '들어올 차의 번호를 적으면 그 차가 오면 예약석으로 안내해요';
 }
 function openRsv() {

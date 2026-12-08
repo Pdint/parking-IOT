@@ -190,10 +190,10 @@ def test_예약_차량이_시간_안에_예약석에_안_서면_예약이_풀린
     client.post("/api/reserve", json={"plate": "123가4567"})
     w.enter("123가4567")
     w.run(5)
-    assert client.get("/api/status").get_json()["reservation_list"]       # 아직 기다리는 중
+    assert w.c.reserved_assigned == "123가4567"                              # 아직 예약석으로 오는 중
     w.clock.t += config.PARK_TIMEOUT_SEC
     w.run(0.2)
-    assert client.get("/api/status").get_json()["reservation_list"] == []
+    assert w.c.reserved_assigned is None and "123가4567" not in w.c.vans   # 일반 차로 바뀜
 
 
 def test_예약_차량이_예약석을_쓰고_나가면_예약이_끝난다(env):
@@ -202,11 +202,10 @@ def test_예약_차량이_예약석을_쓰고_나가면_예약이_끝난다(env)
     w.enter("123가4567"); w.park("P4")
     w.clock.t += config.PARK_TIMEOUT_SEC + 10
     w.run(0.2)
-    assert client.get("/api/status").get_json()["reservation_list"]       # 예약석에 서 있으면 유지
+    assert w.c.reserved_assigned == "123가4567"                              # 예약석에 서 있으면 유지
     w.leave("P4")
-    assert client.get("/api/status").get_json()["reservation_list"]       # 출구로 가는 중에는 그대로
     assert w.c.handle_exit("123가4567")["open"]
-    assert client.get("/api/status").get_json()["reservation_list"] == []
+    assert w.c.reserved_assigned is None
     assert any("예약 차량 출차" in e["message"] for e in w.db.events())
 
 
@@ -224,3 +223,39 @@ def test_예약석에_일반_차가_서면_그_차가_안_쓴_일반석을_예�
     r, opened = w.enter("123가4567")
     assert r["ok"] and r["spot"] == "P2" and opened             # 22나가 안 쓴 P2를 예약 차량에게
     assert any("예약석이 사용 중이라 P2" in e["message"] for e in w.db.events())
+
+
+def test_예약자가_입차하면_예약_목록에서_빠진다(env):
+    w, client = env
+    client.post("/api/reserve", json={"plate": "123가4567"})
+    assert client.get("/api/status").get_json()["reservation_list"]
+    r, opened = w.enter("123가4567")
+    assert r["spot"] == "P4" and opened
+    assert client.get("/api/status").get_json()["reservation_list"] == []
+    assert client.post("/api/reserve", json={"plate": "45나6789"}).get_json()["ok"]   # 바로 다음 예약 가능
+
+
+def test_예약자_오기_전에_무단_주차가_있으면_빈자리를_1칸_남긴다(env):
+    w, client = env
+    client.post("/api/reserve", json={"plate": "123가4567"})
+    w.park("P4")                                                  # 기록에 없는 차가 예약석에 (무단 주차)
+    s = client.get("/api/status").get_json()
+    assert s["held_for_reservation"] and s["free"] == 2         # 3칸 중 1칸은 예약자 몫
+    assert w.c.lcd[1][0] == "EMPTY 2/3"
+    w.enter("11가1111"); w.park("P1")
+    w.enter("22나2222"); w.park("P2")
+    r, opened = w.enter("33다3333")                             # 마지막 1칸은 일반 차에게 안 줌
+    assert r["ok"] is False and r["reason"] == "full" and not opened
+    r, opened = w.enter("123가4567")
+    assert r["ok"] and r["spot"] == "P3" and opened             # 예약자는 남겨 둔 P3로
+    assert not client.get("/api/status").get_json()["held_for_reservation"]
+
+
+def test_무단_주차_차가_나가면_남겨_둔_1칸도_풀린다(env):
+    w, client = env
+    client.post("/api/reserve", json={"plate": "123가4567"})
+    w.park("P4")
+    assert client.get("/api/status").get_json()["free"] == 2
+    w.leave("P4")
+    s = client.get("/api/status").get_json()
+    assert not s["held_for_reservation"] and s["free"] == 3

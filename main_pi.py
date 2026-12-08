@@ -86,6 +86,11 @@ class Controller:
     def general_inside(self):
         return sum(1 for p in self.pm.records if p not in self.vans)
 
+    def hold_for_reservation(self):
+        """예약 차량이 아직 안 왔는데 예약석에 무단 주차가 있으면 일반석 1칸을 예약 차량 몫으로 남긴다.
+        무단 주차 차가 나가거나(violation 해제) 예약 차량이 입차하면(예약 목록에서 빠짐) 풀린다."""
+        return self.violation and bool(self.db.reservation_rows())
+
     def _van_expected(self):
         return (self.reserved_assigned is not None
                 and not self.spot_sensors[config.RESERVED_SPOT].stable)
@@ -242,7 +247,8 @@ class Controller:
         for spot, color in allocator.led_colors(occ, van_expected, self.violation).items():
             self.hw.set_led(spot, color)
         force_full = self._full_until is not None and now < self._full_until
-        self.lcd[1] = allocator.lcd1_text(occ, self.general_inside(), van_expected, force_full)
+        self.lcd[1] = allocator.lcd1_text(occ, self.general_inside(), van_expected, force_full,
+                                          self.hold_for_reservation())
         if self._lcd2_until is not None and now >= self._lcd2_until and not self.pending_entry:
             self._lcd2_until = None
             self.lcd[2] = allocator.LCD2_IDLE
@@ -331,7 +337,7 @@ class Controller:
             reserved = self.db.is_reserved(plate)
             a = allocator.assign(reserved, self.occupied(),
                                  {c.spot for c in self.pm.records.values() if c.spot},
-                                 self.general_inside())
+                                 self.general_inside(), self.hold_for_reservation())
             if a.spot is None:                        # 만차: 차단봉을 열지 않는다
                 self._full_until = now + config.LCD_HOLD_SEC
                 self._show_lcd2(allocator.LCD2_FULL, now)
@@ -346,6 +352,9 @@ class Controller:
             vehicle = guess_vehicle(plate, kind)      # 번호판 글자 + 종류로 차량 추정 (예: 노란 '바' = 택시)
             self.db.record_enter(plate, a.spot, now, reserved, kind, vehicle)
             if reserved:
+                for r in self.db.reservations():      # 예약자가 입차했으니 예약 목록에서 뺀다
+                    if same_plate(r, plate):
+                        self.db.remove_reservation(r)
                 self.vans.add(plate)
                 if a.spot == config.RESERVED_SPOT:
                     self.reserved_assigned = plate
@@ -453,7 +462,8 @@ class Controller:
                            "reserved": s == config.RESERVED_SPOT,
                            "sensor_error": s in self.sensor_errors}
                           for s in config.SPOTS],
-                "free": allocator.free_general(occ, self.general_inside()),
+                "free": allocator.free_general(occ, self.general_inside(), self.hold_for_reservation()),
+                "held_for_reservation": self.hold_for_reservation(),   # 무단 주차 때문에 일반석 1칸을 예약 차량 몫으로
                 "total": len(config.GENERAL_SPOTS),
                 "lcd1": list(self.lcd[1]),
                 "lcd2": list(self.lcd[2]),
