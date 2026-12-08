@@ -482,7 +482,18 @@ class Controller:
             }
 
 
+class _QuietPolling:
+    """파이 #2의 0.3초 동기화와 웹 화면 2초 갱신은 접속 로그에서 뺀다 (오류 응답은 그대로 보임)"""
+    NOISY = ('"POST /api/entry/sync ', '"GET /api/status ')
+
+    def filter(self, record):
+        msg = record.getMessage()
+        return not (any(n in msg for n in self.NOISY) and '" 200 ' in msg)
+
+
 def main():
+    import logging
+    logging.getLogger("werkzeug").addFilter(_QuietPolling())
     from web import create_app
     hw = make_main_hardware()
     controller = Controller(hw, DB())
