@@ -81,7 +81,7 @@ SYNC_SEC = 0.3                            # 파이 #2가 파이 #1에 촬영 요
 CAPTURE_TIMEOUT_SEC = 10                  # 입구 촬영을 요청하고 이 시간 안에 번호판이 안 오면 수동 처리
 
 # ── 센서 / 서보 ───────────────────────────────────────
-SENSOR_ACTIVE_LOW = True                  # HW-006(TCRT5000) 모듈: 감지 시 LOW. 반대면 False
+SENSOR_ACTIVE_LOW = False                 # 이 모형의 HW-006: 감지 시 HIGH (손 대면 차). 반대로 나오면 True
 # 센서 종류: "distance" = VL6180X 거리 센서(mm를 잰다 → 너무 가까운 물체를 센서 오류로 거를 수 있음)
 #            "ir"       = TCRT5000 적외선 센서(있다/없다만 알아서 거리 판별 불가)
 SENSOR_TYPE = "ir"                        # 지금 쓰는 센서는 HW-006(적외선). VL6180X로 바꾸면 "distance"
