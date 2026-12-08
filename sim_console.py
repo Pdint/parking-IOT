@@ -165,7 +165,8 @@ class SimWorld:
             lines.append(f"LCD{n} [{a:<16}|{b:<16}]")
         entry = (self.entry_hw.entry_gate_open if config.ENTRY_SERVO_PI == 2 else self.main_hw.entry_is_open)
         exit_ = (self.entry_hw.exit_gate_open if config.EXIT_SERVO_PI == 2 else self.main_hw.gate_is_open)
-        lines.append(f"차단봉  입구(파이 #{config.ENTRY_SERVO_PI}) {'열림' if entry else '닫힘'} / "
+        where = "서보 없음, 부저" if config.ENTRY_SERVO_PI is None else f"파이 #{config.ENTRY_SERVO_PI}"
+        lines.append(f"차단봉  입구({where}) {'열림' if entry else '닫힘'} / "
                      f"출구(파이 #{config.EXIT_SERVO_PI}) {'열림' if exit_ else '닫힘'}")
         for c in s["cars"]:
             lines.append(f"  {c['plate']}: {c['text']}")

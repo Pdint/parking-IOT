@@ -1,6 +1,13 @@
 """파이 #1(입구 센서·차단봉) ↔ 파이 #2(입구 카메라·LCD) 통신, 파이 #1 출구 흐름"""
 import config
+import pytest
 from helpers import World
+
+
+@pytest.fixture(autouse=True)
+def _entry_servo_on_pi2(monkeypatch):
+    """이 파일의 차단봉 테스트는 입구 서보가 파이 #2에 달린 구성으로 본다"""
+    monkeypatch.setattr(config, "ENTRY_SERVO_PI", 2)
 
 
 def arrive(w, plate, extra=0.4):
@@ -222,3 +229,16 @@ def test_예약석_무단_주차는_파이2_부저_3번():
     w.park("P4")
     w.run(config.SYNC_SEC + 0.1)
     assert w.c.violation and w.ehw.beeps == [3]
+
+
+def test_입구_서보가_없으면_입차할_때_부저로_알린다(monkeypatch):
+    monkeypatch.setattr(config, "ENTRY_SERVO_PI", None)
+    w = World()
+    r, _ = w.enter("12가3456")
+    assert r["ok"] and w.hw.beeps[-1] == 1                # 입차 = 부저 1번
+    assert not w.ehw.entry_gate_open                       # 움직일 서보가 없다
+    w.run(config.SYNC_SEC + 0.2)
+    assert 1 in w.ehw.beeps                               # 파이 #2 부저가 실제로 울림
+    w.hw.beeps.clear()
+    w.c.open_entry_gate()                                 # 관리 화면 '입차 차단봉 열기'도 부저로
+    assert w.hw.beeps == [1]

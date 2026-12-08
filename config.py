@@ -51,7 +51,8 @@ LED_ORANGE_RED = 0.3
 # 서보 신호는 GrovePi가 덮지 않고 남은 파이 핀(27~40번)에, 전원은 GrovePi 위로 올라온 핀에 꽂는다
 #   입구: 신호 32번, 5V 2번, GND 6번 / 출구: 신호 33번, 5V 4번, GND 34번
 # GrovePi가 쓰는 핀(3·5번 I2C, 8·10번 시리얼, 19·21·23·24·26번 SPI)은 피한다
-ENTRY_SERVO_PI = 2
+# 입구 서보: None = 서보 없음 → 입구 차단봉이 '열릴' 때 부저로 알린다 (서보를 달면 2로)
+ENTRY_SERVO_PI = None
 PIN_ENTRY_SERVO = 12                      # 파이 #2: 32번 핀 (파이 쪽 노출 핀)
 # 서보 종류: "angle" = 180° 서보(SG90, 각도로 열고 닫음) / "continuous" = 360° 연속회전 서보(시간으로)
 ENTRY_SERVO_KIND = "angle"

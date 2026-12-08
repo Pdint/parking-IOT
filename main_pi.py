@@ -414,6 +414,8 @@ class Controller:
     def open_entry_gate(self):
         with self.lock:
             self.entry_gate.open(self.clock(), car_present=self.entry_sensor.stable)
+            if config.ENTRY_SERVO_PI is None:          # 입구 서보가 없으면 부저로 '들어가세요'
+                self.hw.beep(1)
             self.db.add_event("info", "입차 차단봉 수동 열기", self.clock())
 
     def open_exit_gate(self):
