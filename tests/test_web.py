@@ -208,3 +208,22 @@ def test_예약_차량이_예약석을_쓰고_나가면_예약이_끝난다(env)
     assert w.c.handle_exit("123가4567")["open"]
     assert client.get("/api/status").get_json()["reservation_list"] == []
     assert any("예약 차량 출차" in e["message"] for e in w.db.events())
+
+
+def test_예약석에_다른_차가_서도_예약_차량은_비워_둔_일반석으로(env):
+    w, client = env
+    client.post("/api/reserve", json={"plate": "123가4567"})
+    s = client.get("/api/status").get_json()
+    assert s["held_for_reservation"] and s["free"] == 2          # 3칸 중 1칸은 예약 차량 몫
+    w.enter("11가1111"); w.park("P1")
+    w.enter("22나2222"); w.park("P2")
+    r, opened = w.enter("33다3333")                             # 일반 차는 마지막 1칸에 못 들어감
+    assert r["ok"] is False and r["reason"] == "full" and not opened
+    w.park("P4")                                                # 누군가 예약석에 마음대로 주차
+    assert w.hw.leds["P4"] == "blink_red"
+    r, opened = w.enter("123가4567")
+    assert r["ok"] and r["spot"] == "P3" and opened             # 비워 둔 P3로 안내
+    w.park("P3")
+    s = client.get("/api/status").get_json()
+    assert not s["held_for_reservation"]                        # 예약 차량이 들어왔으니 더는 안 비워 둠
+    assert any("비워 둔 P3" in e["message"] for e in w.db.events())
