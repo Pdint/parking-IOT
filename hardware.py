@@ -29,10 +29,14 @@ class Gate:
 
     update(now, car_present)를 주기적으로 불러 준다.
     열었는데 차가 끝내 센서에 나타나지 않으면 timeout초 뒤 닫는다.
+    single_pass=True면 한 번 열 때 한 대만: 앞차가 센서를 벗어난 뒤 뒤차가 센서에 오면 바로 닫는다
+    (뒤차는 번호판을 다시 확인받고 열린다 - 꼬리 물기 방지).
     """
 
-    def __init__(self, open_fn, close_fn, delay=None, timeout=None):
+    def __init__(self, open_fn, close_fn, delay=None, timeout=None, single_pass=False):
         self._open_fn, self._close_fn = open_fn, close_fn
+        self.single_pass = single_pass
+        self.tailgate = False                 # 뒤차 때문에 닫았음 (그 차의 번호판을 새로 확인해야 함)
         self.delay = config.GATE_CLOSE_DELAY if delay is None else delay
         self.timeout = config.GATE_TIMEOUT if timeout is None else timeout
         self.is_open = False
@@ -55,6 +59,10 @@ class Gate:
         if not self.is_open:
             return
         if car_present:
+            if self.single_pass and self._seen_car and self._clear_since is not None:
+                self.close()                              # 앞차가 지나간 뒤 온 뒤차: 바로 내린다
+                self.tailgate = True
+                return
             self._seen_car, self._clear_since = True, None
         elif self._seen_car:
             if self._clear_since is None:

@@ -148,3 +148,23 @@ def test_LCD_배경색_규칙():
     assert hardware.lcd_color(2, "PLATE ERROR", "") == (255, 0, 0)
     assert hardware.lcd_color(2, "PLEASE WAIT", "READING PLATE") == (255, 160, 0)
     assert hardware.lcd_color(2, "PARKING SYSTEM", "") == (0, 120, 255)
+
+
+def test_출구_차단봉은_한_번에_한_대만_뒤차가_오면_바로_닫는다():
+    calls = []
+    g = Gate(lambda: calls.append("open"), lambda: calls.append("close"), delay=0.5, timeout=15, single_pass=True)
+    g.open(0.0, car_present=True)                 # 앞차가 센서 위에서 번호판 확인 → 열림
+    g.update(1.0, True)
+    g.update(2.0, False)                          # 앞차가 센서를 벗어남
+    g.update(2.2, True)                           # 0.5초가 되기 전에 뒤차가 센서에 옴
+    assert not g.is_open and calls == ["open", "close"]
+
+
+def test_출구_차단봉은_앞차가_지나가면_짧게_기다렸다_닫는다():
+    g = Gate(lambda: None, lambda: None, delay=0.5, timeout=15, single_pass=True)
+    g.open(0.0, car_present=True)
+    g.update(1.0, False)
+    g.update(1.4, False)
+    assert g.is_open
+    g.update(1.6, False)
+    assert not g.is_open

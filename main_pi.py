@@ -50,7 +50,8 @@ class Controller:
         self.sensor_errors = {}           # 센서 오류 중인 센서 → 잰 거리(mm)
         self.pm = ParkingManager(config.SPOTS, lambda s: self.spot_sensors[s].stable,
                                  window=config.EXIT_WINDOW_SEC)
-        self.gate = Gate(hw.gate_open, hw.gate_close)                 # 출구 차단봉
+        self.gate = Gate(hw.gate_open, hw.gate_close,                 # 출구 차단봉: 한 번에 한 대
+                         delay=config.EXIT_GATE_CLOSE_DELAY, single_pass=True)
         self.entry_gate = Gate(hw.entry_open, hw.entry_close)         # 입구 차단봉
         self.arrivals = ArrivalTracker(config.PARK_TIMEOUT_SEC, config.RELOCATE_WINDOW_SEC)
         self.vans = set()                 # 예약 차량으로 입차한 번호판
@@ -122,6 +123,9 @@ class Controller:
             changed = self.exit_sensor.update(raw_gate, now)
             self.gate.update(now, raw_gate)
             arrived = changed and self.exit_sensor.stable     # 새 차가 출차 센서에 도착
+            if self.gate.tailgate:                    # 앞차 바로 뒤에 붙어 온 차: 센서가 비지 않았어도 새 차로
+                self.gate.tailgate = False
+                arrived = True
 
         if arrived:
             self._exit_flow()                         # OCR이 느리므로 lock 밖에서

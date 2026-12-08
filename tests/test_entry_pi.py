@@ -116,7 +116,7 @@ def test_관리_화면에서_입차_차단봉_수동_열기():
     assert not w.hw.entry_is_open
 
 
-def test_출구는_파이1이_직접_찍고_요금_계산_후_연다():
+def test_출구는_파이1이_직접_찍고_확인_후_연다():
     w = World()
     w.enter("12가3456"); w.park("P1"); w.leave("P1")
     w.hw.camera_source = "12가3456"
@@ -125,10 +125,32 @@ def test_출구는_파이1이_직접_찍고_요금_계산_후_연다():
     assert w.hw.gate_is_open and w.c.last_exit["spot"] == "P1" and "fee" not in w.c.last_exit
     assert "12가3456" not in w.c.pm.records and w.hw.beeps[-1] == 2
     w.hw.gate_state = False
-    w.run(1.5)
+    w.run(config.EXIT_GATE_CLOSE_DELAY - 0.2)
     assert w.hw.gate_is_open
-    w.run(1)
-    assert not w.hw.gate_is_open
+    w.run(0.4)
+    assert not w.hw.gate_is_open                          # 차가 지나가면 바로(0.5초) 닫힘
+
+
+def test_출구에서_뒤차가_따라오면_바로_닫고_뒤차는_번호판_확인_후_다시_연다():
+    w = World()
+    w.enter("12가3456"); w.park("P1")
+    w.enter("34나5678"); w.park("P2")
+    w.leave("P1"); w.leave("P2")
+    moves = []
+    close, open_ = w.hw.gate_close, w.hw.gate_open
+    w.hw.gate_close = lambda: (moves.append("닫힘"), close())
+    w.hw.gate_open = lambda: (moves.append("열림"), open_())
+    w.c.gate._close_fn, w.c.gate._open_fn = w.hw.gate_close, w.hw.gate_open
+    w.hw.camera_source, w.hw.gate_state = "12가3456", True
+    w.settle()
+    assert moves == ["열림"]
+    w.hw.gate_state = False                               # 앞차가 지나감
+    w.run(0.2)
+    w.hw.camera_source, w.hw.gate_state = "34나5678", True   # 0.5초 안에 뒤차가 센서에 (센서는 계속 '차 있음'처럼 보임)
+    w.run(0.2)
+    assert moves[:2] == ["열림", "닫힘"]                 # 따라 나가지 못하게 먼저 닫고
+    assert w.c.last_exit["plate"] == "34나5678"           # 뒤차는 번호판을 새로 확인받아
+    assert moves == ["열림", "닫힘", "열림"] and w.hw.gate_is_open   # 확인되면 다시 열림
 
 
 def test_출구에서_등록되지_않은_번호판과_인식_실패는_열지_않고_알림():

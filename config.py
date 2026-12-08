@@ -98,7 +98,9 @@ SERVO_OPEN_ANGLE = 90
 SERVO360_SPEED = 1.0
 SERVO360_OPEN_SEC = 0.5
 SERVO360_DIRECTION = 1                    # 열 때 반대로 돌면 -1
-GATE_CLOSE_DELAY = 2.0                    # 차가 센서를 벗어난 뒤 닫기까지(초)
+GATE_CLOSE_DELAY = 2.0                    # 차가 센서를 벗어난 뒤 닫기까지(초) - 입구
+EXIT_GATE_CLOSE_DELAY = 0.5               # 출구: 차가 센서를 벗어나면 바로 닫아 뒤차가 따라 못 나가게
+                                          # (앞차가 지나간 뒤 뒤차가 센서에 오면 이 시간과 상관없이 바로 닫힘)
 GATE_TIMEOUT = 15.0                       # 열었는데 차가 안 오면 닫기(초)
 
 # ── 로직 ─────────────────────────────────────────────
