@@ -9,8 +9,9 @@ import하므로 노트북(SIM)에서는 설치할 필요가 없다.
                     read_entry() entry_open() entry_close()  = 입구 센서, 입구 차단봉 열기/닫기 명령
                     read_gate()  gate_open()  gate_close()   = 출구 센서, 출구 차단봉 열기/닫기 명령
                     capture() = 출구 카메라, close()
-    *_open/*_close는 '열어야 한다/닫아야 한다'는 명령만, beep은 '울려야 한다'는 요청만 기록한다.
-    실제 서보와 부저는 파이 #2에 있고, 파이 #2가 0.3초마다 받아 간다
+    *_open/*_close는 '열어야 한다/닫아야 한다'는 명령을 기록하고, 서보가 이 파이에 달려 있으면
+    (config.ENTRY_SERVO_PI / EXIT_SERVO_PI == 1) 바로 돌린다. beep은 '울려야 한다'는 요청만 기록한다.
+    파이 #2에 달린 서보와 부저는 파이 #2가 0.3초마다 받아 간다
     (main_pi.Controller.entry_sync의 "gates"와 "beeps", take_beeps()).
 파이 #2 (GrovePi, 입구 카메라·LCD·차단봉 서보·부저):  lcd1(줄1, 줄2) lcd2(줄1, 줄2)
                     set_gates(입구 열기?, 출구 열기?)  beep(횟수)  capture()=입구 카메라 close()
@@ -212,7 +213,11 @@ class SimEntryHardware(_SimBase):
         self._say(f"부저 {times}회")
 
     def set_gates(self, entry, exit_):
-        for name, attr, want in (("입구", "entry_gate_open", entry), ("출구", "exit_gate_open", exit_)):
+        """파이 #2에 달린 서보만 움직인다 (파이 #1에 달린 서보는 SimMainHardware의 *_is_open이 실제 상태)"""
+        for name, attr, want, pi in (("입구", "entry_gate_open", entry, config.ENTRY_SERVO_PI),
+                                     ("출구", "exit_gate_open", exit_, config.EXIT_SERVO_PI)):
+            if pi != 2:
+                continue
             if getattr(self, attr) != bool(want):
                 setattr(self, attr, bool(want))
                 self._say(f"{name} 차단봉 {'열림' if want else '닫힘'}")
@@ -531,7 +536,11 @@ class RealMainHardware:
                                  "exit": config.PIN_EXIT_SENSOR})
         self._spots = {s: sensors[s] for s in config.SPOTS}
         self._entry_sensor, self._exit_sensor = sensors["entry"], sensors["exit"]
-        self.entry_is_open = self.gate_is_open = False    # 파이 #2에 보낼 차단봉 명령
+        self.entry_is_open = self.gate_is_open = False    # 차단봉 명령 (파이 #2 서보는 파이 #2가 받아 감)
+        self._entry_servo = (_RealGateServo(config.PIN_ENTRY_SERVO, config.ENTRY_SERVO_KIND)
+                             if config.ENTRY_SERVO_PI == 1 else None)
+        self._exit_servo = (_RealGateServo(config.PIN_EXIT_SERVO, config.EXIT_SERVO_KIND)
+                            if config.EXIT_SERVO_PI == 1 else None)
         self._leds = _RealLeds(config.PIN_LEDS)
         self._beep_queue = _BeepQueue()
         self._camera = _RealCamera() if camera else None
@@ -549,9 +558,13 @@ class RealMainHardware:
         return classify_mm(self.read_gate_mm()) == CAR
 
     def gate_open(self):
+        if self._exit_servo and not self.gate_is_open:
+            self._exit_servo.open()
         self.gate_is_open = True
 
     def gate_close(self):
+        if self._exit_servo and self.gate_is_open:
+            self._exit_servo.close()
         self.gate_is_open = False
 
     def read_entry_mm(self):
@@ -561,9 +574,13 @@ class RealMainHardware:
         return classify_mm(self.read_entry_mm()) == CAR
 
     def entry_open(self):
+        if self._entry_servo and not self.entry_is_open:
+            self._entry_servo.open()
         self.entry_is_open = True
 
     def entry_close(self):
+        if self._entry_servo and self.entry_is_open:
+            self._entry_servo.close()
         self.entry_is_open = False
 
     def set_led(self, spot, color):
@@ -579,18 +596,22 @@ class RealMainHardware:
         return self._camera.capture()
 
     def close(self):
+        self.gate_close()
+        self.entry_close()
         if self._camera:
             self._camera.close()
 
 
 class RealEntryHardware:
-    """파이 #2 (GrovePi): LCD 2개(GrovePi I2C 포트) + 입구 카메라 + 차단봉 서보 2개 + Grove 부저(D 포트).
-    서보 신호는 GrovePi가 덮지 않은 파이 핀(config.PIN_ENTRY_SERVO / PIN_EXIT_SERVO)에 꽂는다."""
+    """파이 #2 (GrovePi): LCD 2개(GrovePi I2C 포트) + 입구 카메라 + 차단봉 서보(이 파이에 단 것) + Grove 부저(D 포트).
+    서보 신호는 GrovePi가 덮지 않은 파이 핀(config.PIN_ENTRY_SERVO 등)에 꽂는다."""
 
     def __init__(self, camera=True):
         self._lcd1, self._lcd2 = _RealLCD(config.LCD1_ADDR), _RealLCD(config.LCD2_ADDR)
-        self._entry_servo = _RealGateServo(config.PIN_ENTRY_SERVO, config.ENTRY_SERVO_KIND)
-        self._exit_servo = _RealGateServo(config.PIN_EXIT_SERVO, config.EXIT_SERVO_KIND)
+        self._entry_servo = (_RealGateServo(config.PIN_ENTRY_SERVO, config.ENTRY_SERVO_KIND)
+                             if config.ENTRY_SERVO_PI == 2 else None)
+        self._exit_servo = (_RealGateServo(config.PIN_EXIT_SERVO, config.EXIT_SERVO_KIND)
+                            if config.EXIT_SERVO_PI == 2 else None)
         self.entry_gate_open = self.exit_gate_open = False   # 켤 때는 닫힌 상태로 본다
         self._buzzer = None
         try:
@@ -609,6 +630,8 @@ class RealEntryHardware:
     def set_gates(self, entry, exit_):
         for servo, attr, want in ((self._entry_servo, "entry_gate_open", entry),
                                   (self._exit_servo, "exit_gate_open", exit_)):
+            if servo is None:                 # 이 차단봉은 파이 #1에 달려 있다
+                continue
             want = bool(want)
             if getattr(self, attr) != want:
                 setattr(self, attr, want)
@@ -647,7 +670,8 @@ def make_entry_hardware(sim=None, verbose=True):
 if __name__ == "__main__":
     # 파이 #1에서: python3 hardware.py --sensors  → 센서 6개를 0.5초마다 찍는다
     #              python3 hardware.py --leds     → LED 4개: 칸마다 빨강·초록 하나씩, 그다음 전체 색 바꾸기
-    # 파이 #2에서: python3 hardware.py --gates    → 입구·출구 차단봉을 열고 닫아 본다 (각도·360° 시간 맞추기)
+    # python3 hardware.py --gates   → 이 파이에 달린 차단봉을 열고 닫아 본다 (각도·360° 시간 맞추기)
+    #   파이 #1: --gates 1 (지금은 출구 360°) / 파이 #2: --gates 2 (지금은 입구 180°). 숫자를 안 주면 2
     #              python3 hardware.py --beep     → 부저를 1번, 2번, 3번 울려 본다
     import sys
     import time
@@ -687,10 +711,20 @@ if __name__ == "__main__":
                 hw.set_led(s, "off")
             hw.close()
     elif "--gates" in sys.argv:
-        hw = RealEntryHardware(camera=False) if not config.SIM else SimEntryHardware()
-        for name, args in (("입구", (True, False)), ("출구", (False, True))):
-            print(f"{name} 차단봉 열기"); hw.set_gates(*args); time.sleep(2)
-            print(f"{name} 차단봉 닫기"); hw.set_gates(False, False); time.sleep(2)
+        pi = 1 if "1" in sys.argv[sys.argv.index("--gates") + 1:] else 2
+        gates = [name for name, p in (("입구", config.ENTRY_SERVO_PI), ("출구", config.EXIT_SERVO_PI)) if p == pi]
+        print(f"파이 #{pi}에 달린 차단봉: {', '.join(gates) or '없음'}")
+        if pi == 1:
+            hw = RealMainHardware(camera=False) if not config.SIM else SimMainHardware()
+            ops = {"입구": (hw.entry_open, hw.entry_close), "출구": (hw.gate_open, hw.gate_close)}
+        else:
+            hw = RealEntryHardware(camera=False) if not config.SIM else SimEntryHardware()
+            ops = {"입구": (lambda: hw.set_gates(True, False), lambda: hw.set_gates(False, False)),
+                   "출구": (lambda: hw.set_gates(False, True), lambda: hw.set_gates(False, False))}
+        for name in gates:
+            op, cl = ops[name]
+            print(f"{name} 차단봉 열기"); op(); time.sleep(2)
+            print(f"{name} 차단봉 닫기"); cl(); time.sleep(2)
         hw.close()
     elif "--beep" in sys.argv:
         hw = RealEntryHardware(camera=False) if not config.SIM else SimEntryHardware()
@@ -700,5 +734,6 @@ if __name__ == "__main__":
     else:
         print("사용법 (파이 #1): python3 hardware.py --sensors   센서 6개 확인\n"
               "                 python3 hardware.py --leds      LED 4개 확인\n"
-              "       (파이 #2): python3 hardware.py --gates     차단봉 2개 열고 닫기\n"
+              "                 python3 hardware.py --gates 1   파이 #1 차단봉(출구 360°) 열고 닫기\n"
+              "       (파이 #2): python3 hardware.py --gates 2   파이 #2 차단봉(입구 180°) 열고 닫기\n"
               "                  python3 hardware.py --beep      Grove 부저 울리기")

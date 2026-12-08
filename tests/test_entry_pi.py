@@ -143,25 +143,41 @@ def test_앞차가_지나가고_닫히기_전에_온_다음_차도_찍는다():
     assert w.node.last_result["plate"] == "34나5678" and w.node.last_result["spot"] == "P2"
 
 
-def test_차단봉_서보는_파이2가_파이1_명령을_따라_움직인다():
+def test_입구_서보는_파이2가_파이1_명령을_따라_움직인다():
     w = World()
     arrive(w, "12가3456")
     assert w.hw.entry_is_open                             # 파이 #1이 열라고 정함
-    assert w.ehw.entry_gate_open and not w.ehw.exit_gate_open   # 번호판 응답으로 바로 열림
+    assert w.ehw.entry_gate_open                          # 번호판 응답으로 파이 #2 서보가 바로 열림
     w.hw.entry_state = False
     w.run(config.GATE_CLOSE_DELAY + 0.5)
     assert not w.hw.entry_is_open and not w.ehw.entry_gate_open   # 다음 동기화에서 닫힘
-    w.park("P1"); w.leave("P1")
+
+
+def test_출구_서보는_파이1에서_바로_움직이고_파이2는_건드리지_않는다():
+    assert config.EXIT_SERVO_PI == 1
+    w = World()
+    w.enter("12가3456"); w.park("P1"); w.leave("P1")
     w.hw.camera_source, w.hw.gate_state = "12가3456", True
-    w.settle()                                            # 출구 OCR → 출구 차단봉 열기 명령
+    w.settle()                                            # 출구 OCR → 파이 #1의 출구 서보가 연다
+    assert w.hw.gate_is_open
     w.run(config.SYNC_SEC + 0.1)
-    assert w.ehw.exit_gate_open and not w.ehw.entry_gate_open
+    assert not w.ehw.exit_gate_open                       # 파이 #2에는 출구 서보가 없다
     w.hw.gate_state = False
     w.run(config.GATE_CLOSE_DELAY + 0.5)
-    assert not w.ehw.exit_gate_open
+    assert not w.hw.gate_is_open
 
 
-def test_관리_화면에서_연_차단봉도_파이2가_연다():
+def test_관리_화면에서_연_입구_차단봉도_파이2가_연다():
+    w = World()
+    w.c.open_entry_gate()
+    w.run(config.SYNC_SEC + 0.1)
+    assert w.ehw.entry_gate_open
+    w.run(config.GATE_TIMEOUT + 1)
+    assert not w.ehw.entry_gate_open
+
+
+def test_출구_서보를_파이2에_달아도_동작한다(monkeypatch):
+    monkeypatch.setattr(config, "EXIT_SERVO_PI", 2)
     w = World()
     w.c.open_exit_gate()
     w.run(config.SYNC_SEC + 0.1)
