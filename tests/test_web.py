@@ -210,20 +210,17 @@ def test_예약_차량이_예약석을_쓰고_나가면_예약이_끝난다(env)
     assert any("예약 차량 출차" in e["message"] for e in w.db.events())
 
 
-def test_예약석에_다른_차가_서도_예약_차량은_비워_둔_일반석으로(env):
+def test_예약석에_일반_차가_서면_그_차가_안_쓴_일반석을_예약_차량에게(env):
     w, client = env
     client.post("/api/reserve", json={"plate": "123가4567"})
-    s = client.get("/api/status").get_json()
-    assert s["held_for_reservation"] and s["free"] == 2          # 3칸 중 1칸은 예약 차량 몫
+    assert client.get("/api/status").get_json()["free"] == 3     # 미리 비워 두지는 않는다
     w.enter("11가1111"); w.park("P1")
-    w.enter("22나2222"); w.park("P2")
-    r, opened = w.enter("33다3333")                             # 일반 차는 마지막 1칸에 못 들어감
-    assert r["ok"] is False and r["reason"] == "full" and not opened
-    w.park("P4")                                                # 누군가 예약석에 마음대로 주차
+    assert w.enter("22나2222")[0]["spot"] == "P2"
+    w.park("P4")                                                # P2를 받고 예약석에 마음대로 주차
     assert w.hw.leds["P4"] == "blink_red"
+    w.enter("33다3333"); w.park("P3")                            # 일반석 마지막 칸
+    r, opened = w.enter("44라4444")                             # 일반 차 3대가 들어와 있으니 일반 차는 만차
+    assert r["ok"] is False and r["reason"] == "full" and not opened
     r, opened = w.enter("123가4567")
-    assert r["ok"] and r["spot"] == "P3" and opened             # 비워 둔 P3로 안내
-    w.park("P3")
-    s = client.get("/api/status").get_json()
-    assert not s["held_for_reservation"]                        # 예약 차량이 들어왔으니 더는 안 비워 둠
-    assert any("비워 둔 P3" in e["message"] for e in w.db.events())
+    assert r["ok"] and r["spot"] == "P2" and opened             # 22나가 안 쓴 P2를 예약 차량에게
+    assert any("예약석이 사용 중이라 P2" in e["message"] for e in w.db.events())

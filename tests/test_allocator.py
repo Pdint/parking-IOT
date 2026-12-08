@@ -43,13 +43,9 @@ def test_예약석이_막히면_예약차는_빈_일반석으로():
     assert a.spot is None and a.reason == al.RESERVED_BUSY
 
 
-def test_예약이_걸려_있으면_일반석_1칸을_비워_둔다():
-    assert al.assign(False, occ("P1"), {"P1"}, 1, hold_one=True).spot == "P2"
-    a = al.assign(False, occ("P1", "P2"), {"P1", "P2"}, 2, hold_one=True)     # 남은 P3는 예약 차량 몫
-    assert a.spot is None and a.reason == al.FULL
-    assert al.assign(False, occ("P1", "P2"), {"P1", "P2"}, 2).spot == "P3"   # 예약 없으면 그대로
-    assert al.free_general(occ("P1"), 1, hold_one=True) == 1
-    assert al.lcd1_text(occ("P1", "P2"), 2, hold_one=True)[0] == "FULL"
+def test_예약석에_선_일반차가_안_쓴_칸은_기록이_있어도_예약차에게():
+    # 일반 차가 P2를 배정받고 P4에 섰는데 아직 기록이 P2로 남은 경우 (claimed에 P2)
+    assert al.assign(True, occ("P1", "P3", "P4"), {"P1", "P2", "P3"}, 3).spot == "P2"
 
 
 def test_무단_주차_판정():
