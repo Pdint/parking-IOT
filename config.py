@@ -95,7 +95,7 @@ DEBOUNCE_SEC = 0.5                        # 센서 값이 이 시간 이상 유�
 SERVO_CLOSED_ANGLE = 0
 SERVO_OPEN_ANGLE = 90
 # 360° 서보: 값(-1~1)이 클수록 빨리 돈다. OPEN_SEC 동안 돌려서 차단봉이 90° 올라가게 맞춘다
-SERVO360_SPEED = 0.5
+SERVO360_SPEED = 1.0
 SERVO360_OPEN_SEC = 0.4
 SERVO360_DIRECTION = 1                    # 열 때 반대로 돌면 -1
 GATE_CLOSE_DELAY = 2.0                    # 차가 센서를 벗어난 뒤 닫기까지(초)
