@@ -385,26 +385,114 @@ class _RealGateServo:
             self._dev.move(config.SERVO_CLOSED_ANGLE)
 
 
-class _RealLCD:
-    def __init__(self, address):
-        self._lcd, self._shown = None, None
+def lcd_color(n, line1, line2=""):
+    """Grove RGB LCD 배경색 (R, G, B). 오류·만차 = 빨강, 안내 = 초록, 평소 = 흰색/파랑."""
+    text = f"{line1} {line2}".upper()
+    if "ERROR" in text or "SORRY" in text or (n == 1 and line1.upper().startswith("FULL")):
+        return (255, 0, 0)
+    if "WELCOME" in text or (n == 1 and line1.upper().startswith("EMPTY")):
+        return (0, 255, 0)
+    if "WAIT" in text or "CONNECTING" in text:
+        return (255, 160, 0)
+    return (255, 255, 255) if n == 1 else (0, 120, 255)
+
+
+class _GroveRgbLCD:
+    """Grove LCD RGB Backlight (v4): 글자 칩 0x3E + 배경색 칩(PCA9633) 0x62. smbus2로 직접 보낸다."""
+    TEXT, RGB = 0x3E, 0x62
+
+    def __init__(self, n, bus):
+        import time
+        from smbus2 import SMBus
+        self.n, self._bus_no = n, bus
+        self._bus = SMBus(bus)
+        for cmd in (0x28, 0x0C, 0x01, 0x06):          # 2줄 / 화면 켬·커서 끔 / 지우기 / 왼→오른쪽
+            self._cmd(cmd)
+            time.sleep(0.005 if cmd != 0x01 else 0.05)
         try:
-            from RPLCD.i2c import CharLCD
-            self._lcd = CharLCD("PCF8574", address, port=config.I2C_PORT, cols=16, rows=2)
-            self._lcd.clear()
+            self._bus.write_byte_data(self.RGB, 0x00, 0x00)   # MODE1: 정상 동작
+            self._bus.write_byte_data(self.RGB, 0x01, 0x00)   # MODE2
+            self._bus.write_byte_data(self.RGB, 0x08, 0xAA)   # LED 출력 = PWM으로 제어
+            self._has_rgb = True
+        except OSError:
+            self._has_rgb = False                             # 배경색 칩이 없는 모델(글자만)
+        self._color = None
+
+    def _cmd(self, c):
+        self._bus.write_byte_data(self.TEXT, 0x80, c)
+
+    def color(self, rgb):
+        if not self._has_rgb or rgb == self._color:
+            return
+        k = max(0.0, min(1.0, config.LCD_RGB_BRIGHT))
+        r, g, b = (int(v * k) for v in rgb)
+        self._bus.write_byte_data(self.RGB, 0x04, r)
+        self._bus.write_byte_data(self.RGB, 0x03, g)
+        self._bus.write_byte_data(self.RGB, 0x02, b)
+        self._color = rgb
+
+    def write(self, line1, line2):
+        for addr, text in ((0x80, line1), (0xC0, line2)):
+            self._cmd(addr)                                   # 줄 맨 앞으로
+            data = [ord(ch) if 32 <= ord(ch) < 127 else ord("?") for ch in text.ljust(16)[:16]]
+            self._bus.write_i2c_block_data(self.TEXT, 0x40, data)
+
+
+class _Pcf8574LCD:
+    def __init__(self, n, address):
+        from RPLCD.i2c import CharLCD
+        self.n = n
+        self._lcd = CharLCD("PCF8574", address, port=config.I2C_PORT, cols=16, rows=2)
+        self._lcd.clear()
+
+    def color(self, rgb):
+        pass
+
+    def write(self, line1, line2):
+        for row, text in enumerate((line1, line2)):
+            self._lcd.cursor_pos = (row, 0)
+            self._lcd.write_string(text.ljust(16)[:16])
+
+
+class _RealLCD:
+    """LCD 하나. 없거나 끊겨도 나머지는 동작하게 오류는 출력만 하고, 다음 쓰기에 다시 연결해 본다."""
+
+    def __init__(self, n):
+        self.n, self._dev, self._shown = n, None, None
+        self._open()
+
+    def _where(self):
+        if config.LCD_TYPE == "grove_rgb":
+            bus = config.LCD1_BUS if self.n == 1 else config.LCD2_BUS
+            return f"{bus}번 버스 0x3E/0x62 ('i2cdetect -y {bus}')"
+        addr = config.LCD1_ADDR if self.n == 1 else config.LCD2_ADDR
+        return f"0x{addr:02x} ('i2cdetect -y {config.I2C_PORT}')"
+
+    def _open(self):
+        try:
+            if config.LCD_TYPE == "grove_rgb":
+                self._dev = _GroveRgbLCD(self.n, config.LCD1_BUS if self.n == 1 else config.LCD2_BUS)
+            else:
+                self._dev = _Pcf8574LCD(self.n, config.LCD1_ADDR if self.n == 1 else config.LCD2_ADDR)
         except Exception as e:      # noqa: BLE001 - LCD가 없어도 나머지는 동작하게
-            print(f"[hardware] LCD 0x{address:02x} 초기화 실패: {e} ('i2cdetect -y 1'로 주소 확인)")
+            self._dev = None
+            print(f"[hardware] LCD{self.n} 초기화 실패: {e} - {self._where()}")
 
     def show(self, line1, line2=""):
-        if self._lcd is None or self._shown == (line1, line2):
+        if self._shown == (line1, line2):
             return
+        if self._dev is None:
+            self._open()
+            if self._dev is None:
+                self._shown = (line1, line2)          # 같은 문구로 계속 재시도하지 않게
+                return
         try:
-            for row, text in enumerate((line1, line2)):
-                self._lcd.cursor_pos = (row, 0)
-                self._lcd.write_string(text.ljust(16)[:16])
+            self._dev.color(lcd_color(self.n, line1, line2))
+            self._dev.write(line1, line2)
             self._shown = (line1, line2)
         except OSError as e:
-            print(f"[hardware] LCD 쓰기 실패: {e}")
+            print(f"[hardware] LCD{self.n} 쓰기 실패: {e} - {self._where()}")
+            self._dev = None
 
 
 class _GroveBuzzer:
@@ -603,11 +691,11 @@ class RealMainHardware:
 
 
 class RealEntryHardware:
-    """파이 #2 (GrovePi): LCD 2개(GrovePi I2C 포트) + 입구 카메라 + 차단봉 서보(이 파이에 단 것) + Grove 부저(D 포트).
+    """파이 #2 (GrovePi): Grove RGB LCD 2개(LCD1 = GrovePi I2C 포트, LCD2 = 소프트웨어 I2C 3번 버스) + 입구 카메라 + 차단봉 서보(이 파이에 단 것) + Grove 부저(D 포트).
     서보 신호는 GrovePi가 덮지 않은 파이 핀(config.PIN_ENTRY_SERVO 등)에 꽂는다."""
 
     def __init__(self, camera=True):
-        self._lcd1, self._lcd2 = _RealLCD(config.LCD1_ADDR), _RealLCD(config.LCD2_ADDR)
+        self._lcd1, self._lcd2 = _RealLCD(1), _RealLCD(2)
         self._entry_servo = (_RealGateServo(config.PIN_ENTRY_SERVO, config.ENTRY_SERVO_KIND)
                              if config.ENTRY_SERVO_PI == 2 else None)
         self._exit_servo = (_RealGateServo(config.PIN_EXIT_SERVO, config.EXIT_SERVO_KIND)
@@ -673,6 +761,7 @@ if __name__ == "__main__":
     # python3 hardware.py --gates   → 이 파이에 달린 차단봉을 열고 닫아 본다 (각도·360° 시간 맞추기)
     #   파이 #1: --gates 1 (지금은 출구 360°) / 파이 #2: --gates 2 (지금은 입구 180°). 숫자를 안 주면 2
     #              python3 hardware.py --beep     → 부저를 1번, 2번, 3번 울려 본다
+    #              python3 hardware.py --lcd      → LCD 2개에 실제 문구를 차례로 띄워 본다 (배경색도)
     import sys
     import time
     if "--sensors" in sys.argv:
@@ -731,9 +820,31 @@ if __name__ == "__main__":
         for n in (1, 2, 3):
             print(f"부저 {n}번"); hw.beep(n); time.sleep(1.5)
         hw.close()
+    elif "--lcd" in sys.argv:
+        if config.SIM:
+            hw = SimEntryHardware()
+            lcds = {1: lambda a, b: hw.lcd1(a, b), 2: lambda a, b: hw.lcd2(a, b)}
+        else:
+            real = {n: _RealLCD(n) for n in (1, 2)}
+            lcds = {n: real[n].show for n in (1, 2)}
+        print(f"LCD 종류 {config.LCD_TYPE}: LCD1 = {config.LCD1_BUS}번 버스, LCD2 = {config.LCD2_BUS}번 버스")
+        demo = [("LCD1 TEST", "BUS OK", "LCD2 TEST", "BUS OK"),
+                ("EMPTY 2/3", "VAN P4: RSVD", "PARKING SYSTEM", ""),
+                ("EMPTY 2/3", "VAN P4: RSVD", "PLEASE WAIT", "READING PLATE"),
+                ("EMPTY 1/3", "VAN P4: RSVD", "WELCOME!", "GO TO P2"),
+                ("FULL", "VAN P4: IN USE", "SORRY", "FULL"),
+                ("EMPTY 1/3", "VAN P4: OK", "PLATE ERROR", "")]
+        try:
+            for a1, b1, a2, b2 in demo:
+                print(f"   LCD1 [{a1:<16}|{b1:<16}]  LCD2 [{a2:<16}|{b2:<16}]")
+                lcds[1](a1, b1); lcds[2](a2, b2)
+                time.sleep(3)
+        except KeyboardInterrupt:
+            pass
     else:
         print("사용법 (파이 #1): python3 hardware.py --sensors   센서 6개 확인\n"
               "                 python3 hardware.py --leds      LED 4개 확인\n"
               "                 python3 hardware.py --gates 1   파이 #1 차단봉(출구 360°) 열고 닫기\n"
               "       (파이 #2): python3 hardware.py --gates 2   파이 #2 차단봉(입구 180°) 열고 닫기\n"
-              "                  python3 hardware.py --beep      Grove 부저 울리기")
+              "                  python3 hardware.py --beep      Grove 부저 울리기\n"
+              "                  python3 hardware.py --lcd       LCD 2개 문구·배경색 확인")

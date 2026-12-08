@@ -91,3 +91,60 @@ def test_거리로_차_빈칸_센서오류를_나눈다():
     assert classify_mm(config.SENSOR_CAR_MAX_MM + 1) == EMPTY
     assert classify_mm(config.SENSOR_TOO_CLOSE_MM - 1) == ERROR
     assert classify_mm(config.SENSOR_TOO_CLOSE_MM) == CAR
+
+
+class _FakeBus:
+    """smbus2.SMBus 흉내: 보낸 바이트를 기록한다."""
+    log = []
+
+    def __init__(self, bus):
+        self.bus = bus
+
+    def write_byte_data(self, addr, reg, val):
+        _FakeBus.log.append((self.bus, addr, reg, val))
+
+    def write_i2c_block_data(self, addr, reg, data):
+        _FakeBus.log.append((self.bus, addr, reg, bytes(data).decode()))
+
+
+def test_Grove_RGB_LCD는_버스를_나눠서_글자와_배경색을_보낸다(monkeypatch):
+    import types
+    import config
+    monkeypatch.setitem(sys.modules, "smbus2", types.SimpleNamespace(SMBus=_FakeBus))
+    monkeypatch.setattr(config, "LCD_TYPE", "grove_rgb")
+    monkeypatch.setattr(config, "LCD_RGB_BRIGHT", 1.0)
+    _FakeBus.log = []
+    lcd1, lcd2 = hardware._RealLCD(1), hardware._RealLCD(2)
+    lcd1.show("FULL", "VAN P4: IN USE")
+    lcd2.show("WELCOME!", "GO TO P2")
+    log = _FakeBus.log
+    assert (config.LCD1_BUS, 0x3E, 0x40, "FULL".ljust(16)) in log
+    assert (config.LCD1_BUS, 0x3E, 0x40, "VAN P4: IN USE".ljust(16)) in log
+    assert (config.LCD2_BUS, 0x3E, 0x40, "GO TO P2".ljust(16)) in log
+    assert (config.LCD1_BUS, 0x62, 0x04, 255) in log and (config.LCD1_BUS, 0x62, 0x03, 0) in log   # 만차 = 빨강
+    assert (config.LCD2_BUS, 0x62, 0x03, 255) in log and (config.LCD2_BUS, 0x62, 0x04, 0) in log   # 안내 = 초록
+    n = len(log)
+    lcd2.show("WELCOME!", "GO TO P2")                 # 같은 문구는 다시 안 보낸다
+    assert len(log) == n
+
+
+def test_LCD가_없어도_멈추지_않는다(monkeypatch):
+    import types
+    import config
+
+    class Dead(_FakeBus):
+        def write_byte_data(self, *a):
+            raise OSError(121, "Remote I/O error")
+    monkeypatch.setitem(sys.modules, "smbus2", types.SimpleNamespace(SMBus=Dead))
+    monkeypatch.setattr(config, "LCD_TYPE", "grove_rgb")
+    lcd = hardware._RealLCD(2)
+    lcd.show("PARKING SYSTEM", "")                    # 예외 없이 넘어간다
+    lcd.show("WELCOME!", "GO TO P1")
+
+
+def test_LCD_배경색_규칙():
+    assert hardware.lcd_color(1, "FULL", "VAN P4: RSVD") == (255, 0, 0)
+    assert hardware.lcd_color(1, "EMPTY 2/3", "VAN P4: RSVD") == (0, 255, 0)
+    assert hardware.lcd_color(2, "PLATE ERROR", "") == (255, 0, 0)
+    assert hardware.lcd_color(2, "PLEASE WAIT", "READING PLATE") == (255, 160, 0)
+    assert hardware.lcd_color(2, "PARKING SYSTEM", "") == (0, 120, 255)

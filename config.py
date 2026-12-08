@@ -65,8 +65,18 @@ BUZZER_GROVE_PORT = 8
 # 파이 #1과 이 시간 넘게 연결이 끊기면 파이 #2가 자기에게 달린 차단봉을 스스로 닫는다(초)
 GATE_OFFLINE_CLOSE_SEC = 15.0
 I2C_PORT = 1                              # GrovePi의 I2C 포트 = 파이 I2C 1번 버스 (GrovePi 자체는 0x04)
-LCD1_ADDR = 0x27                          # 입구: 빈자리 수
-LCD2_ADDR = 0x26                          # 입차 안내: 이동할 칸
+# LCD 종류: "grove_rgb" = Grove LCD RGB Backlight (글자 0x3E + 배경색 0x62, 주소 고정)
+#           "pcf8574"   = 1602 I2C 백팩 LCD (0x27/0x26처럼 주소를 바꿀 수 있음)
+LCD_TYPE = "grove_rgb"
+# Grove RGB LCD는 주소를 못 바꿔서 두 개를 같은 버스에 꽂으면 충돌한다 → 버스를 나눈다
+#   LCD1 = GrovePi I2C 포트 (1번 버스)
+#   LCD2 = 파이 쪽 노출 핀으로 만든 소프트웨어 I2C 3번 버스 (29번 핀 GPIO5 = SDA, 31번 핀 GPIO6 = SCL)
+#          /boot/config.txt 에 dtoverlay=i2c-gpio,bus=3,i2c_gpio_sda=5,i2c_gpio_scl=6 (install_pi.sh 2가 넣어 줌)
+LCD1_BUS = 1
+LCD2_BUS = 3
+LCD1_ADDR = 0x27                          # pcf8574일 때만: 입구 빈자리 수
+LCD2_ADDR = 0x26                          # pcf8574일 때만: 입차 안내
+LCD_RGB_BRIGHT = 1.0                      # Grove RGB 배경 밝기 (0~1, 눈부시면 낮춘다)
 SYNC_SEC = 0.3                            # 파이 #2가 파이 #1에 촬영 요청·LCD 문구·차단봉 상태를 물어보는 주기
 CAPTURE_TIMEOUT_SEC = 10                  # 입구 촬영을 요청하고 이 시간 안에 번호판이 안 오면 수동 처리
 

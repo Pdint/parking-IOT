@@ -45,6 +45,14 @@ fi
 if [[ "$ROLE" == "2" ]]; then
   echo "== 3. I2C 켜기 (LCD·GrovePi) =="
   sudo raspi-config nonint do_i2c 0 && echo "I2C 켜짐 (처음 켰다면 재부팅 필요: sudo reboot)"
+  # LCD2용 소프트웨어 I2C 3번 버스: 29번 핀(GPIO5) = SDA, 31번 핀(GPIO6) = SCL
+  BOOTCFG=/boot/config.txt; [[ -f /boot/firmware/config.txt ]] && BOOTCFG=/boot/firmware/config.txt
+  if ! grep -q "^dtoverlay=i2c-gpio,bus=3" "$BOOTCFG"; then
+    echo "dtoverlay=i2c-gpio,bus=3,i2c_gpio_sda=5,i2c_gpio_scl=6,i2c_gpio_delay_us=2" | sudo tee -a "$BOOTCFG" >/dev/null
+    echo "I2C 3번 버스(LCD2) 추가됨 → 재부팅 필요: sudo reboot"
+  else
+    echo "I2C 3번 버스(LCD2) 이미 있음"
+  fi
 fi
 
 echo "== 4. 가상환경 + pip 패키지 =="

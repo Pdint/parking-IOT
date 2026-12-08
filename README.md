@@ -9,7 +9,7 @@ Python 3.9 이상에서 동작한다 (라즈베리파이 OS Bullseye 기본 파�
    입구 센서에 차 → 촬영 요청 ─┐
                                │  파이 #2가 0.3초마다 POST /api/entry/sync → {capture, lcd1, lcd2, gates, beeps}
 [파이 #2  entry_pi.py]  GrovePi │  요청이 있으면 입구 카메라로 찍고 OCR → POST /api/entry {plate, seq}
-   LCD1·LCD2(GrovePi I2C) ←────┤  파이 #1이 칸 배정 → 입구 차단봉 '열기' 결정, LCD 문구 결정
+   LCD1(GrovePi I2C)·LCD2(I2C 3번) ←┤  파이 #1이 칸 배정 → 입구 차단봉 '열기' 결정, LCD 문구 결정
    입구 서보·부저 ←────────────┘  gates = {entry, exit}, beeps = [횟수]: 파이 #2가 그대로 입구 서보·부저를 움직인다
 [파이 #1]  출구 센서 → 출구 카메라 OCR → 위치 사후 보정 + 요금 + DB → 출구 차단봉(파이 #1의 360° 서보) 열기
 ```
@@ -105,17 +105,20 @@ LED 색: 초록 = 빈칸, 빨강 = 사용 중, 주황(빨강+초록) = 예약석
 
 ### 파이 #2 (GrovePi) - 입구 카메라 + LCD 2개 + 입구 차단봉 서보 + 부저
 
-LCD는 GrovePi의 **I2C 포트**에 꽂는다(GrovePi의 I2C 포트는 파이 I2C 1번 버스와 바로 이어져 있어서 코드는 그대로다. GrovePi 자체는 0x04).
+LCD는 **Grove LCD RGB Backlight** 2개다(글자 0x3E + 배경색 0x62, 주소를 못 바꾼다). 같은 버스에 둘 다 꽂으면 주소가 겹치므로
+**LCD1은 GrovePi의 I2C 포트(1번 버스)**, **LCD2는 파이 쪽 노출 핀으로 만든 소프트웨어 I2C 3번 버스**에 꽂는다.
+3번 버스는 `/boot/config.txt`의 `dtoverlay=i2c-gpio,bus=3,i2c_gpio_sda=5,i2c_gpio_scl=6,i2c_gpio_delay_us=2` 한 줄로 생긴다
+(`bash scripts/install_pi.sh 2`가 넣어 준다. 넣은 뒤 재부팅). 1602 백팩 LCD로 바꾸면 `config.py`의 `LCD_TYPE = "pcf8574"`.
 서보는 GrovePi에 꽂지 않는다(GrovePi 펌웨어에는 서보 기능이 없다). GrovePi는 파이 앞쪽 26핀(1~26번)만 덮고
 그 핀을 위로 다시 올려 주므로, **전원은 GrovePi 위로 올라온 핀**, **신호는 GrovePi가 덮지 않은 파이 핀(27~40번)**에 암 점퍼로 꽂는다.
 핀 번호는 물리 번호(헤더 1~40번)이고, 1번은 SD카드 쪽 끝 안쪽 줄이다.
 
 | 부품 | 연결 |
 |---|---|
-| LCD1 (0x27, 빈자리 수) | GrovePi I2C 포트 1 ← 그로브-암 점퍼 변환 케이블 (검정 GND, 빨강 VCC, 흰색 SDA, 노랑 SCL) |
-| LCD2 (0x26, 안내 칸) | GrovePi I2C 포트 2 ← 같은 케이블 |
+| LCD1 (빈자리 수) | GrovePi I2C 포트 아무 곳 ← Grove 케이블 그대로 |
+| LCD2 (안내 칸) | 그로브-암 점퍼 변환 케이블: 노랑 SCL → **31번 핀(GPIO6)**, 흰색 SDA → **29번 핀(GPIO5)**, 빨강 VCC → **4번 핀(5V, GrovePi 위로 올라온 핀)**, 검정 GND → **30번 핀(GND)** |
 | 입구 차단봉: 180° 서보 (SG90) 신호(주황) | **32번 핀 = GPIO12** (파이 쪽 노출 핀) |
-| 입구 서보 전원(빨강) | **2번 또는 4번 핀 = 5V** (GrovePi 위로 올라온 핀) |
+| 입구 서보 전원(빨강) | **2번 핀 = 5V** (GrovePi 위로 올라온 핀. 4번은 LCD2가 씀) |
 | 입구 서보 GND(갈색) | **6번 핀 = GND** (GrovePi 위, 9·14번도 됨) 또는 34·39번 핀 (파이 쪽) |
 | Pi Camera V2.1 (입구) | CSI 포트 (GrovePi를 꽂은 채로 리본 케이블을 넣는다) |
 
@@ -150,8 +153,8 @@ LCD 문구, 촬영 시점, 차단봉을 열고 닫을 시점은 모두 파이 #1
   `pip install adafruit-circuitpython-vl6180x smbus2`). SIM에서는 `block P2 3`으로 미리 볼 수 있다.
 - 감지 확인: 파이 #1에서 `python3 hardware.py --sensors` (센서 6개, 적외선 센서는 감지되면 20, 아니면 없음으로 표시)
 - 입구 서보와 GrovePi가 파이 #2의 5V를, 출구 서보가 파이 #1의 5V를 쓴다. 어댑터는 5V 3A. 서보가 움직일 때 파이 #2가 재부팅되거나 LCD가 깜빡이면 서보 전원만 외부 5V로 옮기고 GND를 파이 #2와 묶는다.
-- LCD 두 개의 주소가 같으면 안 된다. 한쪽 I2C 백팩의 A0 점퍼를 납땜하면 0x27 → 0x26이 된다.
-- LCD 백팩은 SDA/SCL을 5V로 풀업한다. 대부분 그대로 동작하지만 원칙적으로는 레벨 시프터를 권장한다.
+- Grove RGB LCD는 주소를 못 바꾸므로 두 개를 같은 버스(GrovePi I2C 포트 두 곳 포함)에 꽂으면 안 된다. LCD2는 3번 버스로.
+- LCD2를 파이 핀에 바로 꽂기 전에: LCD2만 5V·GND에 꽂은 상태(SDA/SCL은 빼고)에서 SDA·SCL 선과 GND 사이 전압을 재 본다. 3.3V 이하면 그대로, 5V 가까이 나오면 VCC를 1번 핀(3.3V)으로 옮긴다(글자가 흐리면 레벨 시프터).
 
 ## 3. 파이 설치 (Raspberry Pi OS Bookworm 기준)
 
@@ -245,8 +248,8 @@ API: `GET /api/status`, `POST /api/entry/sync {}` → `{"capture", "lcd1", "lcd2
 
 코드의 `TODO(파이에서 확인)` 주석과 짝을 이룬다. 위에서부터 하나씩 확인한다.
 
-- [ ] 파이 #2에서 `i2cdetect -y 1`에 0x27과 0x26(그리고 GrovePi 0x04)이 보인다
-- [ ] LCD1/LCD2에 글자가 보인다 (안 보이면 백팩의 가변저항으로 명암 조절)
+- [ ] 파이 #2에서 `i2cdetect -y 1`에 0x3E·0x62(LCD1, 0x70도 보일 수 있음)와 GrovePi 0x04, `i2cdetect -y 3`에 0x3E·0x62(LCD2)가 보인다
+- [ ] `python3 hardware.py --lcd`: LCD 2개에 문구가 차례로 뜨고 배경색이 바뀐다(만차·오류 빨강, 안내 초록, 대기 주황)
 - [ ] `python3 hardware.py --sensors`로 센서마다 차를 올렸을 때만 감지되는지 확인 (반대면 `SENSOR_ACTIVE_LOW` 반전, 차 밑이 검으면 흰 테이프)
 - [ ] 칸 센서 4개: 차를 올리면 관리 화면의 해당 칸이 빨강이 되고 그 칸 LED가 초록 → 빨강이 된다
 - [ ] 파이 #2에서 `python3 hardware.py --gates 2`, 파이 #1에서 `--gates 1`: 입구(180°)는 `SERVO_CLOSED_ANGLE` / `SERVO_OPEN_ANGLE`, 출구(360°)는 `SERVO360_OPEN_SEC` / `SERVO360_DIRECTION`이 차단봉 90°와 맞는다
@@ -269,8 +272,8 @@ API: `GET /api/status`, `POST /api/entry/sync {}` → `{"capture", "lcd1", "lcd2
 | 차를 올려도 감지가 안 된다 | 센서가 바닥보다 깊이 박혔거나 차 밑면이 검다 → 센서 면을 바닥 높이로, 차 밑에 흰 테이프. 3.3V 연결 확인 |
 | 빈칸인데 차가 있다고 나온다 / 반대로 나온다 | `SENSOR_ACTIVE_LOW` 반전. 홈 벽이나 흰 바닥 반사면 센서 앞 홈 안쪽을 검게 칠한다 |
 | 센서 값이 깜빡거린다 | 주변 조명(햇빛·백열등)의 적외선 간섭 → 가림막. `DEBOUNCE_SEC`을 늘린다 |
-| LCD가 안 나온다 / 하나만 나온다 | 파이 #2에서 `i2cdetect -y 1`로 주소 확인. 둘 다 0x27이면 한쪽 A0 점퍼 납땜. 주소가 0x3F 계열이면 `config.py` 수정 |
-| LCD에 네모만 보인다 | 명암 가변저항 조절 |
+| LCD가 안 나온다 / 하나만 나온다 | `i2cdetect -y 1`(LCD1)·`i2cdetect -y 3`(LCD2). 3번 버스가 아예 없으면 `/boot/config.txt`의 `dtoverlay=i2c-gpio...` 줄과 재부팅 확인. LCD 두 개를 같은 버스에 꽂으면 둘 다 이상해진다 |
+| LCD 배경만 켜지고 글자가 없다 | VCC가 3.3V면 글자가 흐리다 → 5V로 (위 전압 확인 참고) |
 | 번호판을 못 읽는다 | 초점·조명·각도 확인, `tesseract --list-langs`에 `kor`이 있는지. 인식 실패 시 관리 화면에서 직접 입력 가능 |
 | 파이 #2가 "연결할 수 없음" / LCD1에 `CONNECTING...` / 관리 화면에 "입구 카메라 응답 없음" | 같은 핫스팟인지, `MAIN_PI_HOST`가 맞는지, 파이 #1의 `main_pi.py`가 실행 중인지 |
 | `ModuleNotFoundError: gpiozero` (노트북) | SIM이 꺼져 있다 → `PARKING_SIM=1` |
