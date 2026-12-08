@@ -161,6 +161,10 @@ def find_plate_regions(img, max_regions=3):
     gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
     blur = cv2.GaussianBlur(gray, (5, 5), 0)
     edges = cv2.Canny(blur, 50, 150)
+    # 색 차이로도 가장자리를 찾는다: 테두리 없는 노란·하늘색 번호판은 흰 차와 흑백 밝기가 비슷해서
+    # 흑백만 보면 번호판 경계가 안 잡힌다. 채도(S)는 흰 차 ≈ 0, 노랑·하늘색은 높아서 경계가 뚜렷하다
+    sat = cv2.GaussianBlur(cv2.cvtColor(img, cv2.COLOR_BGR2HSV)[..., 1], (5, 5), 0)
+    edges |= cv2.Canny(sat, 40, 120)
     edges = cv2.dilate(edges, np.ones((3, 3), np.uint8))           # 끊어진 테두리 잇기
     contours, _ = cv2.findContours(edges, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)
     min_area = img.shape[0] * img.shape[1] * MIN_PLATE_AREA
