@@ -20,35 +20,39 @@ from plate_ocr import normalize
 
 def create_app(controller):
     app = Flask(__name__)
-    app.json.ensure_ascii = False
+    # 한글을 \uXXXX로 바꾸지 않게. Flask 2.2+는 app.json, 그 전(파이 Bullseye의 Flask 1.1)은 설정값
+    if hasattr(app, "json") and hasattr(app.json, "ensure_ascii"):
+        app.json.ensure_ascii = False
+    else:
+        app.config["JSON_AS_ASCII"] = False
 
     def body():
         return request.get_json(silent=True) or {}
 
-    @app.get("/")
+    @app.route("/", methods=["GET"])
     def index():
         return PAGE
 
-    @app.get("/api/status")
+    @app.route("/api/status", methods=["GET"])
     def status():
         return jsonify(controller.status())
 
-    @app.post("/api/exit")
+    @app.route("/api/exit", methods=["POST"])
     def exit_car():
         return jsonify(controller.handle_exit(body().get("plate")))
 
-    @app.post("/api/entry")
+    @app.route("/api/entry", methods=["POST"])
     def entry_car():
         d = body()
         seq = d.get("seq")
         return jsonify(controller.entry_request(d.get("plate"), seq if isinstance(seq, int) else None,
                                                 kind=d.get("kind")))
 
-    @app.post("/api/entry/sync")
+    @app.route("/api/entry/sync", methods=["POST"])
     def entry_sync():
         return jsonify(controller.entry_sync())
 
-    @app.post("/api/reserve")
+    @app.route("/api/reserve", methods=["POST"])
     def reserve():
         data = body()
         plate = normalize(data.get("plate"))
@@ -62,7 +66,7 @@ def create_app(controller):
                 return jsonify({"ok": False, "error": error}), 409
         return jsonify({"ok": True, "reservations": controller.db.reservations()})
 
-    @app.get("/api/find")
+    @app.route("/api/find", methods=["GET"])
     def find():
         # q: 차량 번호 전체('12가 3456') 또는 뒷자리 4자리('3456'). last4=는 예전 주소 호환용
         q = "".join((request.args.get("q") or request.args.get("last4") or "").split())
@@ -73,7 +77,7 @@ def create_app(controller):
             return jsonify({"ok": False, "error": "차량 번호(예: 12가3456) 또는 뒷자리 숫자 4자리를 입력하세요"}), 400
         return jsonify({"ok": True, "cars": controller.find(plate)})
 
-    @app.post("/api/manual/enter")
+    @app.route("/api/manual/enter", methods=["POST"])
     def manual_enter():
         plate = normalize(body().get("plate"))
         if plate is None:
@@ -81,7 +85,7 @@ def create_app(controller):
         r = controller.admit(plate)
         return jsonify({"ok": r["ok"], "reason": r["reason"], "spot": r["spot"]})
 
-    @app.post("/api/manual/exit")
+    @app.route("/api/manual/exit", methods=["POST"])
     def manual_exit():
         plate = normalize(body().get("plate"))
         if plate is None:
@@ -91,7 +95,7 @@ def create_app(controller):
             controller.open_exit_gate()
         return jsonify({"ok": r["open"], **r})
 
-    @app.post("/api/manual/gate")
+    @app.route("/api/manual/gate", methods=["POST"])
     def manual_gate():
         gate = body().get("gate")
         if gate == "entry":
