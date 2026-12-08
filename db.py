@@ -84,15 +84,23 @@ class DB:
                          "LIMIT ?", (limit,))
 
     # ── 예약 ──
-    def add_reservation(self, plate):
+    def add_reservation(self, plate, ts=None):
         self._run("INSERT OR IGNORE INTO reservations (plate, created_ts) VALUES (?,?)",
-                  (plate, time.time()))
+                  (plate, time.time() if ts is None else ts))
 
     def remove_reservation(self, plate):
         return self._run("DELETE FROM reservations WHERE plate=?", (plate,)).rowcount > 0
 
     def reservations(self):
         return [r["plate"] for r in self._all("SELECT plate FROM reservations ORDER BY plate")]
+
+    def reservation_rows(self):
+        """[{plate, created_ts}] 예약한 순서대로"""
+        return self._all("SELECT plate, created_ts FROM reservations ORDER BY created_ts, plate")
+
+    def clear_reserved_flag(self, plate):
+        """예약이 풀린 차의 입차 기록을 일반 차로 바꾼다 (재시작해도 일반 차로 복원)"""
+        self._run("UPDATE sessions SET is_reserved=0 WHERE plate=? AND exit_ts IS NULL", (plate,))
 
     def is_reserved(self, plate):
         return any(same_plate(r, plate) for r in self.reservations())

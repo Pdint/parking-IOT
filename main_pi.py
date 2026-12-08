@@ -55,6 +55,7 @@ class Controller:
         self.arrivals = ArrivalTracker(config.PARK_TIMEOUT_SEC, config.RELOCATE_WINDOW_SEC)
         self.vans = set()                 # 예약 차량으로 입차한 번호판
         self.reserved_assigned = None     # 지금 예약석으로 안내돼 있는 번호판
+        self.reserved_parked = False      # 그 차가 예약석에 들어간 적이 있나 (시간 초과로 예약을 풀지 판단)
         self.violation = False            # 예약석 무단 주차 중
         self.pending_entry = False        # OCR 실패 차량이 입구에서 기다리는 중
         self.capture = None               # 파이 #2에 건 입구 촬영 요청 {"seq", "since"}
@@ -76,6 +77,7 @@ class Controller:
                 self.vans.add(row["plate"])
                 if row["guided_spot"] == config.RESERVED_SPOT:
                     self.reserved_assigned = row["plate"]
+                    self.reserved_parked = True   # 재시작 전 상황을 몰라서 시간 초과로 풀지 않는다
 
     # ── 상태 계산 ────────────────────────────────────
     def occupied(self):
@@ -110,6 +112,7 @@ class Controller:
                 self._on_entry_sensor(self.entry_sensor.stable, now)
             self.entry_gate.update(now, raw_entry)
             self._check_capture_timeout(now)
+            self._check_reservation_timeout(now)
             raw_gate = self._sense("exit", "출차", self.hw.read_gate_mm(), now)
             changed = self.exit_sensor.update(raw_gate, now)
             self.gate.update(now, raw_gate)
@@ -137,6 +140,8 @@ class Controller:
         return state == CAR
 
     def _on_spot_change(self, spot, occupied, now):
+        if occupied and spot == config.RESERVED_SPOT and self.reserved_assigned:
+            self.reserved_parked = True
         if not occupied:
             self.pm.on_spot_vacated(spot, now)
             self.arrivals.on_vacated(spot, now)
@@ -153,11 +158,58 @@ class Controller:
             else:
                 self._apply_arrival(r, now)
 
+    # ── 예약 ─────────────────────────────────────────
+    def reserve(self, plate, now=None):
+        """예약석 예약. 예약은 한 번에 한 대만 받는다. 돌려주는 값: (성공?, 오류 문구)"""
+        now = self.clock() if now is None else now
+        with self.lock:
+            rows = self.db.reservation_rows()
+            if any(same_plate(r["plate"], plate) for r in rows):
+                return True, None                          # 이미 예약한 같은 차
+            if rows:
+                return False, "이미 예약된 차량이 있어요. 그 예약이 끝나거나 삭제된 뒤에 다시 예약하세요"
+            self.db.add_reservation(plate, now)
+            self.db.add_event("info", f"{plate}: 예약석 예약", now)
+            self._refresh_outputs(now)
+            return True, None
+
+    def cancel_reservation(self, plate, now=None):
+        now = self.clock() if now is None else now
+        with self.lock:
+            removed = self.db.remove_reservation(plate)
+            if removed:
+                self.db.add_event("info", f"{plate}: 예약 삭제", now)
+            return removed
+
+    def _release_reservation(self, plate, why, now):
+        """예약 차량이 예약석을 쓰지 않게 됐을 때: 예약 목록을 비우고 그 차는 일반 차로 본다"""
+        for r in self.db.reservations():
+            if same_plate(r, plate):
+                self.db.remove_reservation(r)
+        if self.reserved_assigned == plate:
+            self.reserved_assigned = None
+        if plate in self.vans:
+            self.vans.discard(plate)
+            self.db.clear_reserved_flag(plate)
+        self.db.add_event("info", f"{plate}: {why} → 예약 해제 (다시 예약 가능)", now)
+
+    def _check_reservation_timeout(self, now):
+        """예약석으로 안내한 차가 PARK_TIMEOUT_SEC 안에 예약석에 서지 않으면 예약을 푼다"""
+        plate = self.reserved_assigned
+        if plate is None or self.reserved_parked or self.spot_sensors[config.RESERVED_SPOT].stable:
+            return
+        session = self.db.open_session(plate)
+        if session and now - session["enter_ts"] > config.PARK_TIMEOUT_SEC:
+            self._release_reservation(plate, "예약석으로 가지 않음", now)
+
     def _apply_arrival(self, r, now):
         """주차 시점 추정 결과를 기록에 반영 (안내와 다른 칸에 세운 경우)"""
         car = self.pm.records.get(r.plate)
         if car is None or r.as_guided:
             return
+        if r.guided == config.RESERVED_SPOT and r.plate in self.vans and config.RESERVED_SPOT not in (
+                [r.spot] if r.spot else r.candidates):
+            self._release_reservation(r.plate, f"예약석 대신 {r.spot or ' 또는 '.join(r.candidates)}에 주차", now)
         if r.spot is None:
             car.spot, car.status, car.candidates = None, UNKNOWN, list(r.candidates)
             self._alert("correction", f"주차 감지: {r.plate} 안내 {r.guided} → "
@@ -296,6 +348,7 @@ class Controller:
             if reserved:
                 self.vans.add(plate)
                 self.reserved_assigned = plate
+                self.reserved_parked = False
             self.pending_entry = False
             self.capture = None
             self._show_lcd2(allocator.lcd2_welcome(a.spot), now)
@@ -338,9 +391,9 @@ class Controller:
             for line in self.pm.logs[before:]:
                 self._alert("sensor" if "센서 확인" in line else "correction", line, now)
             self.db.record_exit(plate, spot, now)
+            if plate in self.vans or self.reserved_assigned == plate:
+                self._release_reservation(plate, "예약 차량 출차", now)   # 예약은 한 번 쓰면 끝
             self.vans.discard(plate)
-            if self.reserved_assigned == plate:
-                self.reserved_assigned = None
             self.hw.beep(2)
             self._refresh_outputs(now)
             return {"open": True, "spot": spot}
@@ -411,6 +464,8 @@ class Controller:
                 "cars": cars,
                 "recent": self.db.recent_sessions(10),
                 "reservations": self.db.reservations(),
+                "reservation_list": self.db.reservation_rows(),   # [{plate, created_ts}] 한 대까지
+                "reserved_incoming": self._van_expected(),         # 예약 차량이 입차해서 예약석으로 오는 중
             }
 
 

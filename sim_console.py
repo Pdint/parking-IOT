@@ -182,7 +182,9 @@ class SimWorld:
         if remove:
             self.db.remove_reservation(p)
         else:
-            self.db.add_reservation(p)
+            ok, error = self.controller.reserve(p)
+            if not ok:
+                return error
         return "예약 목록: " + (", ".join(self.db.reservations()) or "없음")
 
     def block(self, where, mm):

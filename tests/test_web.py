@@ -157,3 +157,54 @@ def test_수동_출차는_요금_계산_후_출차_차단봉을_연다(env):
     w.enter("12가3456"); w.park("P1"); w.leave("P1")
     r = client.post("/api/manual/exit", json={"plate": "12가3456"}).get_json()
     assert r["ok"] and r["spot"] == "P1" and w.hw.gate_is_open
+
+
+def test_예약은_한_대만_받고_예약_시각을_보여준다(env):
+    w, client = env
+    w.clock.t = 1000.0
+    assert client.post("/api/reserve", json={"plate": "123가4567"}).get_json()["ok"]
+    assert client.post("/api/reserve", json={"plate": "123가4567"}).get_json()["ok"]     # 같은 차는 그대로 OK
+    r = client.post("/api/reserve", json={"plate": "45나6789"})
+    assert r.status_code == 409 and "이미 예약된 차량" in r.get_json()["error"]
+    s = client.get("/api/status").get_json()
+    assert s["reservation_list"] == [{"plate": "123가4567", "created_ts": 1000.0}]
+    client.post("/api/reserve", json={"plate": "123가4567", "action": "remove"})
+    assert client.post("/api/reserve", json={"plate": "45나6789"}).get_json()["ok"]   # 지우면 다시 예약 가능
+
+
+def test_예약_차량이_다른_칸에_서면_예약이_풀린다(env):
+    w, client = env
+    client.post("/api/reserve", json={"plate": "123가4567"})
+    assert w.enter("123가4567")[0]["spot"] == "P4"
+    assert client.get("/api/status").get_json()["reserved_incoming"]
+    w.park("P2")                                      # 예약석 대신 일반석에
+    s = client.get("/api/status").get_json()
+    assert s["reservation_list"] == [] and w.c.reserved_assigned is None
+    assert "123가4567" not in w.c.vans                # 이제 일반 차로 센다
+    assert w.db.open_session("123가4567")["is_reserved"] == 0
+    assert client.post("/api/reserve", json={"plate": "45나6789"}).get_json()["ok"]
+
+
+def test_예약_차량이_시간_안에_예약석에_안_서면_예약이_풀린다(env):
+    w, client = env
+    client.post("/api/reserve", json={"plate": "123가4567"})
+    w.enter("123가4567")
+    w.run(5)
+    assert client.get("/api/status").get_json()["reservation_list"]       # 아직 기다리는 중
+    w.clock.t += config.PARK_TIMEOUT_SEC
+    w.run(0.2)
+    assert client.get("/api/status").get_json()["reservation_list"] == []
+
+
+def test_예약_차량이_예약석을_쓰고_나가면_예약이_끝난다(env):
+    w, client = env
+    client.post("/api/reserve", json={"plate": "123가4567"})
+    w.enter("123가4567"); w.park("P4")
+    w.clock.t += config.PARK_TIMEOUT_SEC + 10
+    w.run(0.2)
+    assert client.get("/api/status").get_json()["reservation_list"]       # 예약석에 서 있으면 유지
+    w.leave("P4")
+    assert client.get("/api/status").get_json()["reservation_list"]       # 출구로 가는 중에는 그대로
+    assert w.c.handle_exit("123가4567")["open"]
+    assert client.get("/api/status").get_json()["reservation_list"] == []
+    assert any("예약 차량 출차" in e["message"] for e in w.db.events())

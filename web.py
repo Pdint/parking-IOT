@@ -5,7 +5,7 @@ API
   POST /api/entry/sync {}                  파이 #2가 0.3초마다 → {"capture": 촬영 요청 번호|null, "lcd1", "lcd2", "gates", "beeps"}
   POST /api/entry    {"plate", "seq", "kind"}      파이 #2가 찍은 번호판 → {"ok", "reason", "spot", "open", "lcd1", "lcd2", "gates", "beeps"}
   POST /api/exit     {"plate": "12가3456"}  출차 처리(테스트·외부용) → {"open", "spot"}
-  POST /api/reserve  {"plate": "...", "action": "add" | "remove"}
+  POST /api/reserve  {"plate": "...", "action": "add" | "remove"}   예약은 한 대만 (이미 있으면 409)
   GET  /api/find?q=12가3456 | q=3456       내 차 찾기 (차량 번호 전체 또는 뒷자리 4자리)
   POST /api/manual/enter {"plate"}         번호판 직접 입력 입차
   POST /api/manual/exit  {"plate"}         번호판 직접 입력 출차 (출차 차단봉도 연다)
@@ -55,9 +55,11 @@ def create_app(controller):
         if plate is None:
             return jsonify({"ok": False, "error": "번호판 형식이 아닙니다 (예: 123가4567)"}), 400
         if data.get("action", "add") == "remove":
-            controller.db.remove_reservation(plate)
+            controller.cancel_reservation(plate)
         else:
-            controller.db.add_reservation(plate)
+            ok, error = controller.reserve(plate)
+            if not ok:
+                return jsonify({"ok": False, "error": error}), 409
         return jsonify({"ok": True, "reservations": controller.db.reservations()})
 
     @app.get("/api/find")
@@ -180,10 +182,11 @@ PAGE = """<!doctype html>
   <p class="free"><span id="free"></span><small>일반석 빈자리</small></p>
   <div class="rsvbox" id="rsvBox">
     <b id="rsvTitle">예약석 예약</b>
-    <div class="sub" style="margin:4px 0 8px">들어올 차의 번호를 적으면 그 차가 오면 예약석으로 안내해요</div>
-    <div class="row"><input id="rsvPlate" maxlength="20" placeholder="차량 번호 (예: 123가4567)"
+    <div class="sub" id="rsvHelp" style="margin:4px 0 8px;white-space:normal">들어올 차의 번호를 적으면 그 차가 오면 예약석으로 안내해요</div>
+    <div class="row" id="rsvForm"><input id="rsvPlate" maxlength="20" placeholder="차량 번호 (예: 123가4567)"
         onkeydown="if(event.key==='Enter')reserve('add')">
-      <button onclick="reserve('add')">예약</button><button class="ghost" onclick="closeRsv()">닫기</button></div>
+      <button onclick="reserve('add')">예약</button></div>
+    <button class="ghost small" style="margin-top:8px" onclick="closeRsv()">닫기</button>
     <div class="msg" id="rsvMsg"></div>
   </div>
 </section>
@@ -219,7 +222,7 @@ const hhmm = ts => new Date(ts * 1000).toLocaleTimeString('ko-KR', {hour12:false
 const REASON = {full:'만차입니다', reserved_busy:'예약석이 사용 중입니다', duplicate:'이미 입차된 번호판입니다',
                 unknown_plate:'주차 기록이 없는 번호판입니다', plate_unreadable:'번호판 형식이 아닙니다'};
 const KIND_CLS = {'전기차': 'kind kind-ev', '영업용': 'kind kind-biz', '일반': 'kind'};
-let rsvSpot = 'P4';
+let rsvSpot = 'P4', rsvTaken = null;           // rsvTaken: 지금 예약된 것 {plate, created_ts} (한 대만)
 
 function el(tag, text, cls) { const e = document.createElement(tag); if (text != null) e.textContent = text; if (cls) e.className = cls; return e; }
 function plateEl(plate, kind, vehicle, extra) {  // 번호판 + 추정 차량 꼬리표 (색은 번호판 종류)
@@ -273,7 +276,7 @@ async function refresh() {
     d.style.gridColumn = i % 2 ? '3' : '1';
     d.append(el('b', p.name));
     if (p.occupied) d.append(el('span', '사용 중'));
-    if (p.reserved) d.append(el('span', p.led === 'orange' && !p.occupied ? '예약 차량 오는 중' : '예약석'));
+    if (p.reserved) d.append(el('span', s.reserved_incoming ? '예약 차량 오는 중' : '예약석'));
     if (p.sensor_error) d.append(el('span', '센서 오류', 'warn'));
     if (p.reserved) d.onclick = openRsv;
     box.append(d);
@@ -287,13 +290,23 @@ async function refresh() {
   fill('recent', s.recent.map(r => [
     plateEl(r.plate, r.plate_kind, r.vehicle_type, r.exit_ts ? ' 출차 ' + (r.exit_spot || '') : ' 입차 → ' + r.guided_spot),
     el('time', hhmm(r.exit_ts || r.enter_ts))]), '기록 없음');
-  fill('rsv', s.reservations.map(p => {
-    const b = el('button', '삭제', 'ghost small'); b.onclick = () => reserve('remove', p);
-    return [el('span', p), b]; }), '등록된 예약 차량 없음');
+  rsvTaken = s.reservation_list[0] || null;
+  fill('rsv', s.reservation_list.map(r => {
+    const b = el('button', '삭제', 'ghost small'); b.onclick = () => reserve('remove', r.plate);
+    const left = el('span', r.plate); left.append(el('span', ' ' + hhmm(r.created_ts) + ' 예약', 'sub'));
+    return [left, b]; }), '등록된 예약 차량 없음 (예약 가능)');
+  if ($('rsvBox').style.display === 'block') showRsvState();
+}
+function showRsvState() {                        // 예약은 한 대만: 이미 있으면 입력칸을 숨긴다
+  $('rsvForm').style.display = rsvTaken ? 'none' : 'flex';
+  $('rsvHelp').textContent = rsvTaken
+    ? '이미 예약된 차량이 있어요 (' + hhmm(rsvTaken.created_ts) + ' 예약). 그 차가 예약석을 쓰고 나가거나 예약석으로 가지 않으면 다시 예약할 수 있어요'
+    : '들어올 차의 번호를 적으면 그 차가 오면 예약석으로 안내해요';
 }
 function openRsv() {
   $('rsvTitle').textContent = rsvSpot + ' 예약석 예약';
-  $('rsvBox').style.display = 'block'; $('rsvMsg').textContent = ''; $('rsvPlate').focus();
+  $('rsvBox').style.display = 'block'; $('rsvMsg').textContent = '';
+  showRsvState(); if (!rsvTaken) $('rsvPlate').focus();
 }
 function closeRsv() { $('rsvBox').style.display = 'none'; }
 async function findCar() {
