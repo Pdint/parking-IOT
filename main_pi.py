@@ -16,7 +16,7 @@ from arrival_tracker import ArrivalTracker, Move
 from db import DB, format_duration
 from hardware import CAR, ERROR, Gate, classify_mm, make_main_hardware
 from parking_logic import ESTIMATED, UNKNOWN, ParkingManager
-from plate_ocr import KINDS, guess_vehicle, kind_from_text, normalize, read_plate, same_plate
+from plate_ocr import KINDS, guess_vehicle, kind_from_text, normalize, read_plate, same_plate, save_failed
 
 
 class Debouncer:
@@ -371,11 +371,16 @@ class Controller:
 
     # ── 출차 (이 파이의 출구 센서·카메라, 또는 관리 화면) ─────────
     def _exit_flow(self):
-        plate = None
+        plate = shot = None
         for _ in range(1 + config.OCR_RETRIES):       # 첫 촬영 + 재촬영
-            plate = self.ocr(self.hw.capture())
+            shot = self.hw.capture()
+            plate = self.ocr(shot)
             if plate:
                 break
+        if plate is None:
+            saved = save_failed(shot, "exit")
+            if saved:
+                print(f"[main_pi] 출구 번호판 인식 실패 (사진: {saved})")
         r = self.handle_exit(plate)                   # 인식 실패도 넘겨서 관리 화면에 알림이 뜨게
         with self.lock:
             if r["open"]:

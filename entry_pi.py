@@ -21,7 +21,7 @@ import time
 import allocator
 import config
 from hardware import make_entry_hardware
-from plate_ocr import read_plate_info
+from plate_ocr import read_plate_info, save_failed
 
 LCD_OFFLINE = ("CONNECTING...", "")          # 파이 #1과 연결이 안 될 때 LCD1
 LCD_NO_SERVER = ("SERVER ERROR", "PLEASE WAIT")
@@ -103,15 +103,17 @@ class EntryNode:
             self._capture_flow(seq)
 
     def _capture_flow(self, seq):
-        plate = kind = None
+        plate = kind = shot = None
         for _ in range(1 + config.OCR_RETRIES):       # 첫 촬영 + 재촬영
-            r = self.ocr(self.hw.capture())
+            shot = self.hw.capture()
+            r = self.ocr(shot)
             # read_plate_info → {"plate", "kind"} (번호판 종류는 바탕색으로), 문자열만 주는 ocr도 받는다
             plate, kind = (r.get("plate"), r.get("kind")) if isinstance(r, dict) else (r, None)
             if plate:
                 break
         if plate is None:
-            self.log("[entry_pi] 번호판 인식 실패 → 파이 #1에 알림")
+            saved = save_failed(shot, "entry")
+            self.log("[entry_pi] 번호판 인식 실패 → 파이 #1에 알림" + (f" (사진: {saved})" if saved else ""))
         # 인식에 실패해도 보내서 관리 화면에 알림이 뜨게 한다 (plate=None → 차단봉 안 열림)
         reply = self._post_with_retry("/api/entry", {"plate": plate, "seq": seq, "kind": kind})
         if reply is None:

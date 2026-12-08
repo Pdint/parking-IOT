@@ -156,3 +156,13 @@ def test_SIM_읽기_결과에_추정_차량이_있다():
     from plate_ocr import read_plate_info
     assert read_plate_info(PlateText("12바3456"))["vehicle"] == "택시"
     assert read_plate_info(PlateText("157나2468", "전기차"))["vehicle"] == "전기 승용차"
+
+
+def test_인식_실패_사진은_정해진_장수만_남긴다(tmp_path):
+    np = pytest.importorskip("numpy")
+    pytest.importorskip("cv2")
+    from plate_ocr import save_failed
+    img = np.zeros((10, 20, 3), np.uint8)
+    paths = [save_failed(img, f"t{i}", folder=str(tmp_path), keep=3) for i in range(5)]
+    assert all(paths) and len(list(tmp_path.glob("*.jpg"))) == 3
+    assert save_failed("12가3456", "sim", folder=str(tmp_path)) is None   # SIM 문자열은 저장 안 함

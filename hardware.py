@@ -837,6 +837,17 @@ if __name__ == "__main__":
         for n in (1, 2, 3):
             print(f"부저 {n}번"); hw.beep(n); time.sleep(1.5)
         hw.close()
+    elif "--snap" in sys.argv:
+        # 실제 입출차 때와 같은 설정으로 한 장 찍어 저장 → plate_ocr.py --debug 로 원인 찾기
+        import cv2
+        args = sys.argv[sys.argv.index("--snap") + 1:]
+        path = args[0] if args else "snap.jpg"
+        cam = _RealCamera()
+        time.sleep(1.5)                                   # 노출·화이트밸런스가 자리 잡을 때까지
+        img = cam.capture()
+        cam.close()
+        cv2.imwrite(path, img)
+        print(f"저장: {path} ({img.shape[1]}x{img.shape[0]}) → python3 plate_ocr.py --debug {path}")
     elif "--lcd" in sys.argv:
         if config.SIM:
             hw = SimEntryHardware()

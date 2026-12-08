@@ -341,9 +341,17 @@ def read_plate_info(source):
     return {"plate": plate, "kind": kind, "color": color, "vehicle": guess_vehicle(plate, kind)}
 
 
+def _whole_image_corners(img):
+    """번호판 테두리를 못 찾았을 때: 화면 전체(번호판이 화면을 꽉 채운 경우)를 후보로"""
+    import numpy as np
+    h, w = img.shape[:2]
+    return np.array([[0, 0], [w - 1, 0], [w - 1, h - 1], [0, h - 1]], "float32")
+
+
 def _read_plate_img(img):
-    """이미지에서 번호판을 찾아 읽는다 → (번호판, 그 영역의 네 꼭짓점) 또는 (None, None)"""
-    for corners in find_plate_regions(img):
+    """이미지에서 번호판을 찾아 읽는다 → (번호판, 그 영역의 네 꼭짓점) 또는 (None, None)
+    사각형 후보를 먼저 읽고, 하나도 못 읽으면 화면 전체를 한 번 더 읽어 본다."""
+    for corners in find_plate_regions(img) + [_whole_image_corners(img)]:
         two = _is_two_line(corners)
         for mode in (two, not two):                       # 짐작한 형태로 먼저, 안 되면 반대로
             if mode:
@@ -365,6 +373,68 @@ def _read_plate_img(img):
                 if plate:
                     return plate, corners
     return None, None
+
+
+def save_failed(img, tag, folder=None, keep=30):
+    """인식에 실패한 사진을 남긴다 (원인 찾기용). folder 기본값: config.OCR_FAIL_DIR. 오래된 것부터 지워 keep장만."""
+    import glob
+    import os
+    import time
+    try:
+        import cv2
+        import config
+        folder = folder or config.OCR_FAIL_DIR
+        if folder is None or not hasattr(img, "shape"):
+            return None
+        os.makedirs(folder, exist_ok=True)
+        path = os.path.join(folder, f"{time.strftime('%m%d_%H%M%S')}_{tag}.jpg")
+        cv2.imwrite(path, img)
+        for old in sorted(glob.glob(os.path.join(folder, "*.jpg")))[:-keep]:
+            os.remove(old)
+        return path
+    except Exception as e:  # noqa: BLE001 - 저장 실패가 입출차를 막으면 안 된다
+        print(f"[plate_ocr] 실패 사진 저장 못 함: {e}")
+        return None
+
+
+def debug(path, out_dir=None):
+    """python3 plate_ocr.py --debug 사진.jpg → 어디서 실패하는지 단계별로 보여 주고 중간 그림을 저장한다"""
+    import os
+    import cv2
+    import numpy as np
+    img = _load(path)
+    out_dir = out_dir or os.path.splitext(path)[0] + "_debug"
+    os.makedirs(out_dir, exist_ok=True)
+    h, w = img.shape[:2]
+    gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+    sharp = cv2.Laplacian(gray, cv2.CV_64F).var()
+    print(f"사진 {w}x{h}, 밝기 {gray.mean():.0f}/255, 선명도 {sharp:.0f} "
+          f"({'흐림 - 렌즈를 돌려 초점을 맞춰' if sharp < 60 else '괜찮음'})")
+    edges = cv2.dilate(cv2.Canny(cv2.GaussianBlur(gray, (5, 5), 0), 50, 150), np.ones((3, 3), np.uint8))
+    cv2.imwrite(os.path.join(out_dir, "1_edges.png"), edges)
+    regions = find_plate_regions(img)
+    marked = img.copy()
+    for i, c in enumerate(regions):
+        cv2.polylines(marked, [c.astype(np.int32)], True, (0, 0, 255), 3)
+        cv2.putText(marked, str(i + 1), tuple(int(v) for v in c[0]), cv2.FONT_HERSHEY_SIMPLEX, 1.2, (0, 0, 255), 3)
+    cv2.imwrite(os.path.join(out_dir, "2_regions.jpg"), marked)
+    if not regions:
+        print("번호판 사각형 후보 0개 → 테두리를 못 찾음 (1_edges.png에서 번호판 테두리가 끊겼는지 봐)")
+        print("  - 번호판에 검은 테두리가 있는지, 배경과 색이 구분되는지, 화면에서 너무 작지 않은지")
+    for i, c in enumerate(regions + [_whole_image_corners(img)]):
+        name = f"후보 {i + 1}" if i < len(regions) else "화면 전체"
+        cw = np.linalg.norm(c[1] - c[0]); ch = np.linalg.norm(c[3] - c[0])
+        for two in (False, True):
+            b = crop_and_binarize(img, c, height=220, margin_y=0.05) if two else crop_and_binarize(img, c)
+            f = os.path.join(out_dir, f"3_{i + 1}_{'two' if two else 'one'}_binary.png")
+            cv2.imwrite(f, b)
+            try:
+                raw = _ocr(b, two_line=two)
+            except Exception as e:  # noqa: BLE001
+                raw = f"(tesseract 오류: {e})"
+            print(f"{name} {cw:.0f}x{ch:.0f}px {'두 줄' if two else '한 줄'}: 읽은 글자 {raw!r} → {normalize(raw) or '번호판 형식 아님'}")
+    print("최종 결과:", read_plate_info(img))
+    print(f"중간 그림: {out_dir}/ (2_regions.jpg = 찾은 후보, 3_*_binary.png = 글자 읽기 직전 흑백)")
 
 
 def check_accuracy(folder, verbose=True):
@@ -394,7 +464,9 @@ if __name__ == "__main__":
     import sys
     target = sys.argv[1] if len(sys.argv) > 1 else os.path.join(
         os.path.dirname(os.path.abspath(__file__)), "tests", "plates")
-    if "--color" in sys.argv:              # python3 plate_ocr.py --color 사진.jpg → 번호판 영역 HSV 값 (기준 맞추기용)
+    if "--debug" in sys.argv:              # python3 plate_ocr.py --debug 사진.jpg → 단계별 원인 찾기
+        debug(sys.argv[sys.argv.index("--debug") + 1])
+    elif "--color" in sys.argv:              # python3 plate_ocr.py --color 사진.jpg → 번호판 영역 HSV 값 (기준 맞추기용)
         import cv2
         import numpy as np
         img = _load(sys.argv[-1])

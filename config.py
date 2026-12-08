@@ -119,4 +119,5 @@ HTTP_RETRY_WAIT = 1.0
 # ── 파일 ─────────────────────────────────────────────
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DB_PATH = os.path.join(BASE_DIR, "parking.db")
+OCR_FAIL_DIR = os.path.join(BASE_DIR, "ocr_fail")   # 번호판 인식에 실패한 사진을 남기는 곳 (None이면 안 남김)
 PLATES_DIR = os.path.join(BASE_DIR, "tests", "plates")
