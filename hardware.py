@@ -766,12 +766,21 @@ if __name__ == "__main__":
     import time
     if "--sensors" in sys.argv:
         hw = RealMainHardware(camera=False) if not config.SIM else SimMainHardware()   # 카메라 없이도 확인
+        label = {CAR: "차", EMPTY: "빈칸", ERROR: "오류"}
+        if config.SENSOR_TYPE == "ir" and not config.SIM:
+            print("적외선 센서: 가까이 물체가 있으면 '차'. 손을 대도 '빈칸'이면 config.py SENSOR_ACTIVE_LOW를 반대로,\n"
+                  "아무것도 없는데 '차'면 센서 모듈 가변저항(감도)을 줄인다. 괄호 안은 핀 전압 (L = 0V, H = 3.3V)")
+            devs = {**{s: hw._spots[s] for s in config.SPOTS}, "입구": hw._entry_sensor, "출구": hw._exit_sensor}
         try:
             while True:
-                vals = {**{s: hw.read_spot_mm(s) for s in config.SPOTS},
-                        "입구": hw.read_entry_mm(), "출구": hw.read_gate_mm()}
-                print("  ".join(f"{k}={'-' if v is None else f'{v:.0f}mm'}({classify_mm(v)})"
-                                for k, v in vals.items()))
+                if config.SENSOR_TYPE == "ir" and not config.SIM:
+                    print("  ".join(f"{k}={'차' if d.detected() else '빈칸'}({'H' if d._dev.value else 'L'})"
+                                    for k, d in devs.items()))
+                else:
+                    vals = {**{s: hw.read_spot_mm(s) for s in config.SPOTS},
+                            "입구": hw.read_entry_mm(), "출구": hw.read_gate_mm()}
+                    print("  ".join(f"{k}={'-' if v is None else f'{v:.0f}mm'}({label[classify_mm(v)]})"
+                                    for k, v in vals.items()))
                 time.sleep(0.5)
         except KeyboardInterrupt:
             pass
